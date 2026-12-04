@@ -829,7 +829,7 @@ const BIND = {
       $("#mp-body").innerHTML =
         bx(
           "Ollama Explanation AI Configuration",
-          `<div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+          `<div class="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div class="space-y-1.5">
               <label for="cfg-ollama-url" class="block text-xs font-semibold text-slate-300">Ollama Base URL</label>
               <input id="cfg-ollama-url" type="text" value="${esc(settings.ollama_base_url || "http://localhost:11434")}" class="w-full border border-slate-700 bg-[#0B1120] rounded-lg px-3 py-2 font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:border-red-500 focus:outline-none" placeholder="http://localhost:11434">
@@ -837,6 +837,10 @@ const BIND = {
             <div class="space-y-1.5">
               <label for="cfg-ollama-model" class="block text-xs font-semibold text-slate-300">Ollama Model Name</label>
               <input id="cfg-ollama-model" type="text" value="${esc(settings.ollama_model || "qwen2.5:3b")}" class="w-full border border-slate-700 bg-[#0B1120] rounded-lg px-3 py-2 font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:border-red-500 focus:outline-none" placeholder="qwen2.5:3b">
+            </div>
+            <div class="space-y-1.5">
+              <label for="cfg-ollama-timeout" class="block text-xs font-semibold text-slate-300">Request Timeout (seconds)</label>
+              <input id="cfg-ollama-timeout" type="number" min="10" max="300" step="5" value="${settings.slm_timeout_seconds ?? 60}" class="w-full border border-slate-700 bg-[#0B1120] rounded-lg px-3 py-2 font-mono text-xs text-slate-100 tabular-nums focus:border-red-500 focus:outline-none">
             </div>
           </div>
           <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4 items-center">
@@ -903,6 +907,7 @@ const BIND = {
               slm_enabled: $("#cfg-slm-enabled").checked,
               ollama_base_url: $("#cfg-ollama-url").value.trim(),
               ollama_model: $("#cfg-ollama-model").value.trim(),
+              slm_timeout_seconds: Number($("#cfg-ollama-timeout").value),
               sensitivity_offset: Number($("#cfg-sensitivity").value),
             }),
           });

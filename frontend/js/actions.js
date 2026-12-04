@@ -72,7 +72,7 @@ function bindReportActions() {
     rerunBtn.onclick = async () => {
       if (!currentReport?.investigation_id) return;
       rerunBtn.disabled = true;
-      rerunBtn.textContent = "Generating…";
+      rerunBtn.textContent = "Generating with Ollama…";
       try {
         const updated = await apiJson(`/api/v1/investigations/${encodeURIComponent(currentReport.investigation_id)}/explain`, {
           method: "POST",
@@ -83,9 +83,11 @@ function bindReportActions() {
         toast(
           updated.attack_story?.slm_status === "connected"
             ? "Ollama explanation updated."
-            : "Ollama unreachable — refreshed grounded summary."
+            : updated.attack_story?.slm_error || "Ollama unreachable — refreshed grounded summary."
         );
       } catch (e) {
+        rerunBtn.disabled = false;
+        rerunBtn.textContent = "Re-run with Ollama";
         toast(e.message || "Failed to re-run Ollama explanation");
       }
     };

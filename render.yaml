@@ -30,6 +30,6 @@ services:
       - key: OLLAMA_MODEL
         value: qwen2.5:3b
       - key: SLM_TIMEOUT_SECONDS
-        value: "12.0"
+        value: "60.0"
       - key: ENFORCE_LOCAL_SLM_ONLY
         value: "false"

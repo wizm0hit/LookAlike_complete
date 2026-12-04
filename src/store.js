@@ -13,5 +13,6 @@ export const store = {
     slm_enabled: defaults.slmEnabled,
     ollama_base_url: defaults.ollamaBaseUrl,
     ollama_model: defaults.ollamaModel,
+    slm_timeout_seconds: Math.round(defaults.slmTimeoutMs / 1000),
   },
 };

@@ -284,6 +284,12 @@ router.patch("/api/v1/settings", (req, res) => {
   if (b.ollama_model !== undefined && String(b.ollama_model).trim()) {
     store.settings.ollama_model = String(b.ollama_model).trim();
   }
+  if (b.slm_timeout_seconds !== undefined) {
+    const t = Number(b.slm_timeout_seconds);
+    if (Number.isFinite(t)) {
+      store.settings.slm_timeout_seconds = Math.max(5, Math.min(300, Math.round(t)));
+    }
+  }
   res.json({ ...store.settings });
 });
 

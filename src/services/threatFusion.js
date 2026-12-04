@@ -112,12 +112,16 @@ export function fuseMultimodalEvidence({ emailRes, domainRes, nlpRes, webRes, vi
 
     if (lookalikeHits.length) {
       const hit = lookalikeHits[0];
+      const isStrongLookalike = ["homoglyph", "homoglyph_lookalike", "punycode", "levenshtein"].includes(
+        hit.typosquat_match.technique
+      );
+      const lookalikePts = isStrongLookalike ? 52.0 : 45.0;
       signals.push({
         signal_id: "domain_lookalike",
         modality: "domain",
         status: "DETECTED",
-        weight: 22.0,
-        contribution: 22.0,
+        weight: lookalikePts,
+        contribution: lookalikePts,
         summary: `Lookalike domain '${hit.registered_domain}' impersonates '${hit.typosquat_match.target_brand}' via ${hit.typosquat_match.technique}.`,
       });
     } else if (domainRes.max_domain_risk_score >= 0.35) {

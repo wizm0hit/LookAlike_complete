@@ -295,9 +295,15 @@ export async function testOllamaConnection(customUrl = null, customModel = null)
   try {
     validateLocalSlmUrl(baseUrl, settings.enforceLocalSlmOnly);
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 3000);
+    const timer = setTimeout(() => controller.abort(), 8000);
     try {
-      const resp = await fetch(`${baseUrl}/api/tags`, { signal: controller.signal });
+      const resp = await fetch(`${baseUrl}/api/tags`, {
+        signal: controller.signal,
+        headers: {
+          Accept: "application/json",
+          "User-Agent": "LookAlike-SOC/2.4",
+        },
+      });
       if (!resp.ok) {
         return { reachable: false, base_url: baseUrl, model, models_available: [], error: `HTTP ${resp.status}` };
       }
@@ -322,8 +328,81 @@ export async function testOllamaConnection(customUrl = null, customModel = null)
       model,
       model_ready: false,
       models_available: [],
-      error: exc.name === "AbortError" ? "Connection timed out (3s)" : exc.message,
+      error: exc.name === "AbortError" ? "Connection timed out (8s)" : exc.message,
     };
+  }
+}
+
+async function callOllamaGenerate({ safeUrl, model, prompt, timeoutMs }) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let streamedText = "";
+  try {
+    const resp = await fetch(`${safeUrl.replace(/\/+$/, "")}/api/generate`, {
+      method: "POST",
+      signal: controller.signal,
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/x-ndjson, application/json",
+        "User-Agent": "LookAlike-SOC/2.4",
+      },
+      body: JSON.stringify({
+        model,
+        prompt,
+        stream: true,
+        keep_alive: "15m",
+        options: { temperature: 0.1, num_predict: 110, num_ctx: 1024 },
+      }),
+    });
+
+    if (!resp.ok || !resp.body) {
+      const errTxt = await resp.text().catch(() => "");
+      return { ok: false, status: resp.status, text: "", errorText: errTxt };
+    }
+
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop() || "";
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        try {
+          const obj = JSON.parse(trimmed);
+          if (obj.response) streamedText += obj.response;
+        } catch {
+          // ignore partial JSON fragment
+        }
+      }
+    }
+    if (buffer.trim()) {
+      try {
+        const obj = JSON.parse(buffer.trim());
+        if (obj.response) streamedText += obj.response;
+      } catch {
+        // ignore trailing fragment
+      }
+    }
+    return { ok: true, status: resp.status, text: streamedText.trim(), errorText: "" };
+  } catch (err) {
+    if (err.name === "AbortError" && streamedText.trim().length >= 50) {
+      const partial = streamedText.trim();
+      const lastStop = Math.max(partial.lastIndexOf("."), partial.lastIndexOf("!"), partial.lastIndexOf("?"));
+      return {
+        ok: true,
+        status: 200,
+        text: lastStop >= 30 ? partial.slice(0, lastStop + 1) : partial,
+        errorText: "",
+      };
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -350,6 +429,8 @@ export async function generateAttackStory({
   const slmActive = Boolean(enableSlm && store.settings.slm_enabled);
   const ollamaUrl = store.settings.ollama_base_url || settings.ollamaBaseUrl;
   const ollamaModel = store.settings.ollama_model || settings.ollamaModel;
+  const timeoutSec = Math.max(10, Number(store.settings.slm_timeout_seconds) || Math.round(settings.slmTimeoutMs / 1000));
+  const timeoutMs = timeoutSec * 1000;
 
   let backendUsed = "deterministic_grounded";
   let modelUsed = null;
@@ -360,56 +441,47 @@ export async function generateAttackStory({
   if (slmActive) {
     try {
       const safeUrl = validateLocalSlmUrl(ollamaUrl, settings.enforceLocalSlmOnly);
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), settings.slmTimeoutMs);
-      try {
-        const groundedPayload = {
-          threat_score: fusion.threat_score,
-          severity: fusion.severity,
-          classification: fusion.primary_classification,
-          corroborated_factors: fusion.corroborated_factors,
-          detected_signals: built.whyFlaggedPoints,
-          stages: built.stages.map((s) => ({
-            stage: s.stage_name,
-            evidence: s.concrete_evidence,
-            severity: s.severity,
-          })),
-        };
-        const resp = await fetch(`${safeUrl.replace(/\/+$/, "")}/api/generate`, {
-          method: "POST",
-          signal: controller.signal,
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            model: ollamaModel,
-            prompt:
-              "You are LookAlike, a SOC phishing analyst assistant. Explain in 3 concise sentences why this artifact was scored as shown, grounded strictly in the JSON evidence below. Never invent domains, brands, or indicators not present in the JSON.\nJSON:\n" +
-              JSON.stringify(groundedPayload),
-            stream: false,
-            options: { temperature: 0.1, num_predict: 220 },
-          }),
-        });
-        if (resp.ok) {
-          const data = await resp.json();
-          const text = String(data.response || "").trim();
-          if (text) {
-            narrative = text;
-            backendUsed = "ollama_slm";
-            modelUsed = ollamaModel;
-            slmStatus = "connected";
-          } else {
-            slmError = "Ollama returned an empty response.";
-          }
-        } else {
-          const errTxt = await resp.text().catch(() => "");
-          slmError = `Ollama HTTP ${resp.status}${errTxt ? `: ${errTxt.slice(0, 120)}` : ""}`;
+      const targetRef =
+        webRes?.final_url ||
+        webRes?.initial_url ||
+        domainRes?.primary_target_domain?.url_or_domain ||
+        emailRes?.subject ||
+        "artifact";
+      const topSignals = built.whyFlaggedPoints.slice(0, 4).join(" | ");
+      const prompt =
+        `You are LookAlike, a phishing analyst assistant. In 2-3 concise sentences, explain why this artifact received its score using ONLY these facts (never invent indicators).\n` +
+        `Target: ${targetRef}\nScore: ${fusion.threat_score}/100 (${fusion.severity}) - ${fusion.primary_classification}\n` +
+        `Findings: ${topSignals}`;
+
+      let activeModel = ollamaModel;
+      let res = await callOllamaGenerate({ safeUrl, model: activeModel, prompt, timeoutMs });
+
+      if (!res.ok && res.status === 404) {
+        const probe = await testOllamaConnection(safeUrl, activeModel);
+        if (probe.reachable && probe.models_available.length > 0) {
+          activeModel = probe.models_available[0];
+          res = await callOllamaGenerate({ safeUrl, model: activeModel, prompt, timeoutMs });
+        } else if (probe.reachable) {
+          slmError = `Model '${ollamaModel}' not found and no models are installed in Ollama. Run 'ollama pull ${ollamaModel}'.`;
         }
-      } finally {
-        clearTimeout(timer);
+      }
+
+      if (res.ok) {
+        if (res.text) {
+          narrative = res.text;
+          backendUsed = "ollama_slm";
+          modelUsed = activeModel;
+          slmStatus = "connected";
+        } else {
+          slmError = "Ollama returned an empty response.";
+        }
+      } else if (!slmError) {
+        slmError = `Ollama HTTP ${res.status}${res.errorText ? `: ${res.errorText.slice(0, 140)}` : ""}`;
       }
     } catch (exc) {
       slmError =
         exc.name === "AbortError"
-          ? `Ollama request timed out after ${Math.round(settings.slmTimeoutMs / 1000)}s`
+          ? `Ollama request timed out after ${timeoutSec}s (CPU inference or tunnel latency). Increase timeout in Models & Ollama AI or click Re-run with Ollama.`
           : `Ollama unreachable at ${ollamaUrl} (${exc.message})`;
     }
   }

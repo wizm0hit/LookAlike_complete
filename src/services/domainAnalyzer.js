@@ -223,6 +223,18 @@ export function matchTyposquatOrLookalike(host, registeredDomain, brands = null)
         };
       }
 
+      if (leetLabel !== normLabel && leetLabel === officialLabel) {
+        return {
+          inspected_domain: registeredDomain,
+          target_brand: brand.name,
+          official_domain: officialReg,
+          technique: "homoglyph_lookalike",
+          edit_distance: damerauLevenshtein(normLabel, officialLabel),
+          similarity_score: 0.96,
+          is_lookalike: true,
+        };
+      }
+
       for (const alias of brand.aliases) {
         const compactAlias = alias.replace(/\s+/g, "");
         if (
@@ -320,7 +332,7 @@ export function analyzeSingleDomain(urlOrDomain, brands = null) {
     flags.push(`elevated_risk_tld(.${tld})`);
   }
   if (typo && typo.is_lookalike) {
-    risk += ["homoglyph", "punycode", "levenshtein"].includes(typo.technique) ? 0.55 : 0.45;
+    risk += ["homoglyph", "homoglyph_lookalike", "punycode", "levenshtein"].includes(typo.technique) ? 0.65 : 0.50;
     flags.push(
       `lookalike_brand(${typo.target_brand}, technique=${typo.technique}, dist=${typo.edit_distance})`
     );

@@ -24,6 +24,8 @@ function envNum(name, fallback) {
 }
 
 export function getSettings() {
+  const rawSlmTimeoutSec = envNum("SLM_TIMEOUT_SECONDS", 60.0);
+  const effectiveSlmTimeoutSec = rawSlmTimeoutSec <= 15.0 ? 60.0 : rawSlmTimeoutSec;
   return {
     appName: envStr("APP_NAME", "LookAlike Phishing Detection Engine"),
     appVersion: "2.4.0",
@@ -37,7 +39,7 @@ export function getSettings() {
     slmEnabled: envBool("SLM_ENABLED", true),
     ollamaBaseUrl: envStr("OLLAMA_BASE_URL", "http://localhost:11434"),
     ollamaModel: envStr("OLLAMA_MODEL", "qwen2.5:3b"),
-    slmTimeoutMs: Math.round(envNum("SLM_TIMEOUT_SECONDS", 12.0) * 1000),
+    slmTimeoutMs: Math.round(effectiveSlmTimeoutSec * 1000),
     enforceLocalSlmOnly: envBool("ENFORCE_LOCAL_SLM_ONLY", false),
     dnsLookupEnabled: envBool("DNS_LOOKUP_ENABLED", true),
     dnsTimeoutMs: Math.round(envNum("DNS_TIMEOUT_SECONDS", 1.0) * 1000),
