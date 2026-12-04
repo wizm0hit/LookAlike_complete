@@ -1,0 +1,21 @@
+{
+  "name": "lookalike-soc-engine",
+  "version": "2.4.0",
+  "description": "LookAlike — Unified Multimodal Phishing & Brand Spoofing SOC Engine",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "dev": "node server.js",
+    "start": "node server.js",
+    "build": "node --check server.js",
+    "lint": "node --check server.js"
+  },
+  "dependencies": {
+    "cheerio": "^1.0.0",
+    "express": "^4.21.2",
+    "mailparser": "^3.7.2",
+    "multer": "^1.4.5-lts.1",
+    "sharp": "^0.33.5",
+    "tldts": "^6.1.86"
+  }
+}

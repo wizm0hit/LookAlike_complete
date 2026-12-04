@@ -1,23 +1,15 @@
-FROM python:3.12-slim
+FROM node:22-slim
 
-ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1 \
-    PIP_NO_CACHE_DIR=1
+ENV NODE_ENV=production \
+    HOST=0.0.0.0
 
 WORKDIR /app
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential \
-    curl \
-    && rm -rf /var/lib/apt/lists/*
-
-COPY requirements.txt .
-RUN pip install -r requirements.txt && pip install asyncpg
+COPY package.json package-lock.json* ./
+RUN npm install --omit=dev
 
 COPY . .
 
-RUN mkdir -p /app/storage/screenshots
+EXPOSE 3000
 
-EXPOSE 8000
-
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2"]
+CMD ["node", "server.js"]

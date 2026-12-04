@@ -1,0 +1,27 @@
+services:
+  - type: web
+    name: lookalike-soc-engine
+    runtime: node
+    plan: free
+    buildCommand: npm install --omit=dev
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: APP_ENV
+        value: production
+      - key: APP_NAME
+        value: LookAlike Phishing Detection Engine
+      - key: HOST
+        value: 0.0.0.0
+      - key: DNS_LOOKUP_ENABLED
+        value: "true"
+      - key: DNS_TIMEOUT_SECONDS
+        value: "1.0"
+      - key: WEB_CAPTURE_TIMEOUT_MS
+        value: "3500"
+      - key: ALLOW_PRIVATE_NETWORK_TARGETS
+        value: "false"
+      - key: SLM_ENABLED
+        value: "false"
