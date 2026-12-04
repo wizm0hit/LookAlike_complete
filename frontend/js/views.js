@@ -1,44 +1,177 @@
-// Result card rendering + Multimodal SOC Views (backed by FastAPI + SQLite + ML models)
-const C = { c: ["red", "#DC2626"], w: ["amber", "#D97706"], s: ["emerald", "#059669"] };
+// Multimodal phishing report rendering, Explainable AI (Ollama SLM), and dark SOC views
+const SEV_TEXT = {
+  c: "text-red-400",
+  w: "text-amber-400",
+  s: "text-emerald-400",
+};
+
+const SEV_HEX = {
+  c: "#EF4444",
+  w: "#F59E0B",
+  s: "#22C55E",
+};
 
 const pg = (t, sub, b) =>
-  `<div class="px-10 py-8 max-w-6xl"><h1 class="font-headline-lg text-3xl font-bold text-slate-900">${t}</h1><p class="text-sm text-slate-600 mb-6">${sub}</p>${b}</div>`;
-const bx = (t, b) =>
-  `<div class="bg-white border border-[#E6E0D6] rounded-xl p-5 shadow-sm mb-4"><div class="font-label-sm text-[11px] uppercase tracking-wider text-slate-500 font-bold mb-3">${t}</div>${b}</div>`;
-const btn = (id, t, c = "bg-blue-600 hover:bg-blue-700 text-white") =>
-  `<button id="${id}" type="button" class="${c} text-xs font-bold px-4 py-2 rounded">${t}</button>`;
-const ta = (id, ph, v = "") =>
-  `<textarea id="${id}" rows="6" placeholder="${ph}" class="w-full border border-[#E6E0D6] rounded p-3 font-code-sm text-xs bg-[#FAF8F5]">${v}</textarea>`;
+  `<div class="max-w-7xl mx-auto px-4 sm:px-8 py-8 space-y-6">
+    <div>
+      <h1 class="text-2xl sm:text-3xl font-bold tracking-tight text-slate-50">${t}</h1>
+      <p class="text-sm text-slate-400 mt-1">${sub}</p>
+    </div>
+    ${b}
+  </div>`;
+
+const bx = (t, b, extra = "") =>
+  `<section class="bg-[#111827] border border-slate-800 rounded-xl p-5 sm:p-6 ${extra}">
+    ${t ? `<h2 class="text-sm font-semibold text-slate-100 mb-4">${t}</h2>` : ""}
+    ${b}
+  </section>`;
+
+const btn = (id, t, c = "bg-red-600 hover:bg-red-700 text-white") =>
+  `<button id="${id}" type="button" class="${c} text-xs font-semibold px-4 py-2 rounded-lg whitespace-nowrap shrink-0 transition-colors">${t}</button>`;
+
 const bdg = (s, k) => {
-  const c = (C[k] || C.w)[1];
-  return `<span class="font-code-sm text-[11px] px-2 py-0.5 rounded font-bold border" style="color:${c};border-color:${c}55;background:${c}14">${esc(s)}</span>`;
+  const cls = SEV_TEXT[k] || SEV_TEXT.w;
+  return `<span class="font-mono text-xs font-semibold ${cls} tabular-nums">${esc(s)}</span>`;
 };
-const tbl = (h, rows) =>
-  `<div class="overflow-x-auto"><table class="w-full text-sm"><thead><tr class="bg-[#F5F2EB] text-left text-[11px] uppercase text-slate-500">${h
-    .map((x) => `<th class="px-3 py-2">${x}</th>`)
-    .join("")}</tr></thead><tbody>${rows
-    .map(
-      (r) =>
-        `<tr class="border-t border-[#E6E0D6] hover:bg-[#FAF8F5]">${r
-          .map((x) => `<td class="px-3 py-2">${x}</td>`)
-          .join("")}</tr>`
-    )
-    .join("")}</tbody></table></div>`;
+
+const tbl = (h, rows, rowAttrs = []) =>
+  `<div class="overflow-x-auto">
+    <table class="w-full text-sm border-collapse">
+      <thead>
+        <tr class="border-b border-slate-800 text-left text-xs font-semibold text-slate-400">
+          ${h.map((x, idx) => `<th class="py-2.5 px-3 ${idx === h.length - 1 ? "text-right" : ""}">${x}</th>`).join("")}
+        </tr>
+      </thead>
+      <tbody class="divide-y divide-slate-800">
+        ${rows
+          .map(
+            (r, rIdx) =>
+              `<tr ${rowAttrs[rIdx] || ""} class="hover:bg-slate-800/50 transition-colors">${r
+                .map((x, cIdx) => `<td class="py-2.5 px-3 ${cIdx === r.length - 1 ? "text-right" : ""}">${x}</td>`)
+                .join("")}</tr>`
+          )
+          .join("")}
+      </tbody>
+    </table>
+  </div>`;
+
 const rowH = (r) => [
-  `<span class="font-code-sm text-xs font-semibold">${esc(r.id)}</span>`,
-  `<span class="font-code-sm text-xs break-all">${esc(r.host)}</span>`,
-  `<span class="font-code-sm font-bold">${r.score}</span>`,
+  `<span class="font-mono text-xs font-medium text-slate-300 tabular-nums">${esc(r.id)}</span>`,
+  `<span class="font-mono text-xs text-slate-100 break-all">${esc(r.host)}</span>`,
+  `<span class="font-mono text-xs font-semibold text-slate-100 tabular-nums">${r.score}/100</span>`,
   bdg(r.v[0], r.v[2]),
-  `<span class="font-code-sm text-xs text-slate-500">${esc(r.t)}</span>`,
+  `<span class="font-mono text-xs text-slate-400 tabular-nums">${esc(r.t)}</span>`,
 ];
+
+function setScannerError(msg) {
+  const el = $("#scanner-error-banner");
+  if (!el) return;
+  if (!msg) {
+    el.classList.add("hidden");
+    el.textContent = "";
+  } else {
+    el.classList.remove("hidden");
+    el.textContent = msg;
+  }
+}
+
+function renderScannerLoading(label = "Running multimodal phishing inspection…") {
+  const box = $("#live-result");
+  if (!box) return;
+  box.innerHTML = `
+    <div class="bg-[#111827] border border-slate-800 rounded-xl p-6 space-y-5">
+      <div class="flex items-center justify-between gap-4">
+        <div class="space-y-2 flex-1">
+          <div class="text-sm font-semibold text-slate-100">${esc(label)}</div>
+          <div class="h-3 w-2/3 bg-slate-800 rounded animate-pulse"></div>
+        </div>
+        <div class="w-16 h-16 rounded-full bg-slate-800 animate-pulse shrink-0"></div>
+      </div>
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-slate-800">
+        <div class="h-24 bg-slate-800 rounded-lg animate-pulse"></div>
+        <div class="h-24 bg-slate-800 rounded-lg animate-pulse"></div>
+      </div>
+    </div>`;
+}
+
+function renderScannerEmptyOrLatest() {
+  const box = $("#live-result");
+  if (!box) return;
+  if (currentReport) {
+    renderReportIntoDashboard(mapReportToSummary(currentReport), false);
+    return;
+  }
+
+  const recentRows = hist.slice(0, 5);
+  const recentHtml = recentRows.length
+    ? `<div class="pt-5 border-t border-slate-800 space-y-3">
+        <div class="flex items-center justify-between">
+          <h3 class="text-xs font-semibold text-slate-300">Recent Phishing Investigations</h3>
+          <button id="empty-view-all-btn" type="button" class="text-xs font-medium text-red-400 hover:text-red-300 hover:underline">View all in Overview</button>
+        </div>
+        <div class="divide-y divide-slate-800 border border-slate-800 rounded-lg bg-[#0B1120]">
+          ${recentRows
+            .map(
+              (r) => `<button type="button" data-open-inv="${esc(r.id)}" class="w-full text-left px-4 py-2.5 hover:bg-slate-800/60 flex items-center justify-between gap-4 transition-colors">
+                <div class="min-w-0">
+                  <div class="font-mono text-xs text-slate-100 truncate">${esc(r.url)}</div>
+                  <div class="text-xs text-slate-400 mt-0.5">${esc(r.id)} · ${esc(r.t)}</div>
+                </div>
+                <div class="flex items-center gap-3 shrink-0 font-mono text-xs tabular-nums">
+                  ${bdg(r.v[0], r.v[2])}
+                  <span class="font-semibold text-slate-100">${r.score}/100</span>
+                </div>
+              </button>`
+            )
+            .join("")}
+        </div>
+      </div>`
+    : "";
+
+  box.innerHTML = `
+    <div class="bg-[#111827] border border-slate-800 rounded-xl p-6 space-y-5">
+      <div class="flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div class="space-y-1 max-w-2xl">
+          <h2 class="text-base font-semibold text-slate-100">Ready for Phishing Triage</h2>
+          <p class="text-sm text-slate-400">Submit a suspicious URL, raw inbound email, or spoofed login screenshot above to detect lookalike domains, credential harvesting forms, and brand impersonation.</p>
+        </div>
+        <div class="flex items-center gap-2 shrink-0">
+          <button id="empty-run-sample-btn" type="button" class="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold whitespace-nowrap shrink-0 transition-colors">Scan Sample Lookalike</button>
+          <button id="empty-config-ollama-btn" type="button" class="px-4 py-2 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 text-slate-200 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors">Configure Ollama</button>
+        </div>
+      </div>
+      ${recentHtml}
+    </div>`;
+
+  const sampleBtn = $("#empty-run-sample-btn");
+  if (sampleBtn) sampleBtn.onclick = () => runScan($("#target-url-input")?.value || "https://secure-login.apple-verification.test/auth/recovery");
+  const cfgBtn = $("#empty-config-ollama-btn");
+  if (cfgBtn) cfgBtn.onclick = () => go("model-performance");
+  const viewAllBtn = $("#empty-view-all-btn");
+  if (viewAllBtn) viewAllBtn.onclick = () => go("overview");
+
+  $$("button[data-open-inv]").forEach((b) => {
+    b.onclick = async () => {
+      try {
+        renderScannerLoading("Loading saved investigation…");
+        const { item } = await loadInvestigationById(b.dataset.openInv);
+        renderReportIntoDashboard(item, true);
+      } catch (e) {
+        setScannerError(e.message || "Could not load investigation.");
+        renderScannerEmptyOrLatest();
+      }
+    };
+  });
+}
 
 function card(item) {
   const report = item.report;
-  const c = (C[item.v[2]] || C.w)[1];
+  const k = item.v[2] || "w";
+  const c = SEV_HEX[k] || SEV_HEX.w;
 
   if (!report) {
-    return `<div class="bg-white border border-[#E6E0D6] rounded-xl p-5 shadow-sm">
-      <div class="text-sm font-bold">${esc(item.id)} — ${esc(item.url)} (${item.score}/100)</div>
+    return `<div class="bg-[#111827] border border-slate-800 rounded-xl p-5">
+      <div class="text-sm font-semibold text-slate-100">${esc(item.id)} — ${esc(item.url)} (${item.score}/100)</div>
     </div>`;
   }
 
@@ -53,40 +186,59 @@ function card(item) {
   const email = report.email_forensics || {};
   const targetDom = dom.primary_target_domain || {};
 
+  const slmStatus = story.slm_status || (story.generator_backend === "ollama_slm" ? "connected" : "fallback_ollama_unreachable");
+  const slmModeText =
+    story.generator_backend === "ollama_slm"
+      ? `Ollama · ${story.model_name || story.ollama_configured_model || "SLM"}`
+      : slmStatus === "disabled"
+      ? "Disabled · Grounded Deterministic Summary"
+      : "Grounded Fallback · Ollama unreachable";
+  const slmStatusClass =
+    story.generator_backend === "ollama_slm" ? "text-emerald-400" : slmStatus === "disabled" ? "text-slate-400" : "text-amber-400";
+
+  const whyPoints = (story.why_flagged_points || []).length
+    ? story.why_flagged_points
+    : (tf.signals || []).filter((s) => s.status === "DETECTED").map((s) => `${s.signal_id}: ${s.summary}`);
+
   const signalsHtml = (tf.signals || [])
     .map((s) => {
-      const borderCol =
-        s.status === "DETECTED" ? "#DC2626" : s.status === "UNDEFINED" ? "#D97706" : "#059669";
-      const ptsLabel =
+      const statusCls =
+        s.status === "DETECTED" ? "text-red-400" : s.status === "UNDEFINED" ? "text-amber-400" : "text-emerald-400";
+      const rightLabel =
         s.contribution > 0
-          ? `<span class="font-code-sm text-xs font-bold text-red-700 bg-red-50 border border-red-200 rounded px-2 py-0.5">+${s.contribution} pts</span>`
-          : `<span class="font-code-sm text-[11px] font-semibold text-slate-500 bg-[#FAF8F5] border border-[#E6E0D6] rounded px-2 py-0.5">${esc(
-              s.status
-            )}</span>`;
-      return `<div class="flex items-start gap-3 border border-[#E6E0D6] rounded p-3" style="border-left:3px solid ${borderCol}">
-        <div class="flex-1">
-          <div class="font-semibold text-sm text-slate-900">${esc(s.signal_id)}
-            <span class="font-code-sm text-[10px] text-violet-700 bg-violet-50 border border-violet-200 rounded px-1.5 py-0.5 ml-1">${esc(
-              s.modality.toUpperCase()
-            )}</span>
+          ? `<span class="font-mono text-xs font-semibold text-red-400 tabular-nums whitespace-nowrap">+${s.contribution} pts</span>`
+          : `<span class="font-mono text-xs text-slate-400 tabular-nums whitespace-nowrap">${esc(s.status)}</span>`;
+      return `<div class="py-3 flex items-start justify-between gap-4">
+        <div class="min-w-0 space-y-0.5">
+          <div class="flex flex-wrap items-center gap-2 text-sm">
+            <span class="font-semibold text-slate-100">${esc(s.signal_id)}</span>
+            <span class="text-slate-600" aria-hidden="true">·</span>
+            <span class="font-mono text-xs text-slate-400">${esc(s.modality)}</span>
+            <span class="text-slate-600" aria-hidden="true">·</span>
+            <span class="font-mono text-xs font-medium ${statusCls}">${esc(s.status)}</span>
           </div>
-          <div class="text-xs text-slate-600 mt-0.5">${esc(s.summary)}</div>
+          <p class="text-xs text-slate-300 leading-relaxed">${esc(s.summary)}</p>
         </div>
-        ${ptsLabel}
+        ${rightLabel}
       </div>`;
     })
     .join("");
 
   const stagesHtml = (story.stages || [])
     .map((st) => {
-      const k = st.severity === "CRITICAL" || st.severity === "HIGH" ? "c" : st.severity === "MEDIUM" || st.severity === "UNDEFINED" ? "w" : "s";
-      return `<div class="p-2.5 rounded-lg bg-[#FAF8F5] border border-[#E6E0D6]">
-        <div class="flex items-center justify-between mb-1">
-          <span class="font-code-sm text-[10px] text-slate-400 font-bold">STAGE 0${st.stage_number}</span>
-          ${bdg(st.severity, k)}
+      const sk =
+        st.severity === "CRITICAL" || st.severity === "HIGH"
+          ? "c"
+          : st.severity === "MEDIUM" || st.severity === "UNDEFINED"
+          ? "w"
+          : "s";
+      return `<div class="p-3 rounded-lg bg-[#0B1120] border border-slate-800 space-y-1.5">
+        <div class="flex items-center justify-between gap-2 text-xs">
+          <span class="font-mono text-slate-400 tabular-nums">Stage ${st.stage_number}</span>
+          ${bdg(st.severity, sk)}
         </div>
-        <div class="font-headline-sm text-xs font-bold text-slate-900">${esc(st.stage_name)}</div>
-        <div class="font-code-sm text-[10px] text-slate-600 mt-1 break-words">${esc(st.concrete_evidence)}</div>
+        <div class="text-xs font-semibold text-slate-100">${esc(st.stage_name)}</div>
+        <div class="font-mono text-[11px] text-slate-400 break-words leading-relaxed">${esc(st.concrete_evidence)}</div>
       </div>`;
     })
     .join("");
@@ -99,153 +251,242 @@ function card(item) {
     ["Credential Harvesting", radar.credential_harvesting || 0],
   ]
     .map(
-      ([lbl, val]) => `<div>
-      <div class="flex justify-between text-xs mb-1"><span>${lbl}</span><span class="font-code-sm font-bold">${val}/100</span></div>
-      <div class="h-1.5 bg-[#EFECE6] rounded"><div class="h-1.5 rounded" style="width:${val}%;background:${val >= 65 ? "#DC2626" : val >= 35 ? "#D97706" : "#059669"}"></div></div>
-    </div>`
+      ([lbl, val]) => `<div class="space-y-1">
+        <div class="flex justify-between text-xs">
+          <span class="text-slate-300">${lbl}</span>
+          <span class="font-mono font-semibold text-slate-100 tabular-nums">${val}/100</span>
+        </div>
+        <div class="h-1.5 bg-slate-800 rounded-full overflow-hidden">
+          <div class="h-full rounded-full" style="width:${val}%;background:${val >= 65 ? "#EF4444" : val >= 35 ? "#F59E0B" : "#22C55E"}"></div>
+        </div>
+      </div>`
     )
     .join("");
 
   const shotHtml = vis.annotated_screenshot_id
-    ? `<div class="mt-4 bg-[#FAF8F5] border border-[#E6E0D6] rounded-lg p-3">
-        <div class="font-label-sm text-[10px] uppercase tracking-wider text-slate-500 font-bold mb-2">Annotated Vision Overlay (${esc(
-          vis.vision_backend
-        )}${vis.form_classification ? " · Form: " + esc(vis.form_classification) : ""})</div>
-        <img src="/api/v1/investigations/${encodeURIComponent(
-          report.investigation_id
-        )}/screenshot?annotated=true" class="max-h-72 rounded border border-[#E6E0D6] mx-auto" alt="Annotated screenshot">
-      </div>`
+    ? `<section class="bg-[#111827] border border-slate-800 rounded-xl p-5 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-sm font-semibold text-slate-100">Annotated Vision Output</h3>
+          <span class="font-mono text-xs text-slate-400">${esc(vis.vision_backend)}${vis.form_classification ? " · Form: " + esc(vis.form_classification) : ""}</span>
+        </div>
+        <div class="bg-[#0B1120] border border-slate-800 rounded-lg p-3 flex justify-center">
+          <img src="/api/v1/investigations/${encodeURIComponent(report.investigation_id)}/screenshot?annotated=true" class="max-h-80 rounded border border-slate-800" alt="Annotated screenshot" referrerpolicy="no-referrer">
+        </div>
+      </section>`
     : "";
 
   const formsHtml =
     web.forms && web.forms.length
-      ? `<div class="mt-4 bg-[#FAF8F5] border border-[#E6E0D6] rounded-lg p-3">
-          <div class="font-label-sm text-[10px] uppercase tracking-wider text-slate-500 font-bold mb-2">Inspected DOM Forms (${web.forms.length})</div>
-          ${web.forms
-            .map(
-              (f) => `<div class="font-code-sm text-xs bg-white border border-[#E6E0D6] rounded p-2 mb-1.5">
-                <b>${esc(f.method)}</b> → <span class="text-blue-700 break-all">${esc(
-                  f.resolved_action_url || "(self)"
-                )}</span>
-                ${f.has_password_input ? bdg("PASSWORD", "c") : ""}
-                ${f.is_cross_domain_submission ? bdg("CROSS-DOMAIN SINK", "c") : ""}
-              </div>`
-            )
-            .join("")}
-        </div>`
+      ? `<section class="bg-[#111827] border border-slate-800 rounded-xl p-5 space-y-3">
+          <h3 class="text-sm font-semibold text-slate-100">Inspected DOM Credential Forms (${web.forms.length})</h3>
+          <div class="divide-y divide-slate-800">
+            ${web.forms
+              .map(
+                (f) => `<div class="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div class="font-mono text-slate-200 break-all">
+                    <span class="font-semibold">${esc(f.method)}</span> → <span class="text-red-400">${esc(f.resolved_action_url || "(self)")}</span>
+                  </div>
+                  <div class="flex items-center gap-3 font-mono text-xs">
+                    ${f.has_password_input ? '<span class="text-red-400 font-semibold">Password field</span>' : '<span class="text-slate-400">No password</span>'}
+                    ${f.is_cross_domain_submission ? '<span class="text-red-400 font-semibold">· Cross-domain sink</span>' : ""}
+                  </div>
+                </div>`
+              )
+              .join("")}
+          </div>
+        </section>`
       : "";
 
-  return `<div class="bg-white border border-[#E6E0D6] rounded-xl p-5 shadow-sm">
-    <div class="flex flex-wrap gap-6 items-center">
-      <div class="relative w-28 h-28 shrink-0">
-        <svg viewBox="0 0 36 36" class="w-28 h-28 -rotate-90">
-          <circle cx="18" cy="18" r="15.9" fill="none" stroke="#EFECE6" stroke-width="3"/>
-          <circle cx="18" cy="18" r="15.9" fill="none" stroke="${c}" stroke-width="3" stroke-dasharray="${item.score} 100" stroke-linecap="round"/>
-        </svg>
-        <div class="absolute inset-0 flex flex-col items-center justify-center">
-          <b class="text-3xl" style="color:${c}">${item.score}</b>
-          <span class="text-[10px] text-slate-500">OUT OF 100</span>
+  return `<div class="space-y-6">
+    <!-- Primary Threat Verdict & Actions Header -->
+    <section class="bg-[#111827] border border-slate-800 rounded-xl p-6 space-y-5">
+      <div class="flex flex-col md:flex-row gap-6 md:items-center">
+        <div class="relative w-24 h-24 shrink-0">
+          <svg viewBox="0 0 36 36" class="w-24 h-24 -rotate-90">
+            <circle cx="18" cy="18" r="15.9" fill="none" stroke="#1E293B" stroke-width="3"/>
+            <circle cx="18" cy="18" r="15.9" fill="none" stroke="${c}" stroke-width="3" stroke-dasharray="${item.score} 100" stroke-linecap="round"/>
+          </svg>
+          <div class="absolute inset-0 flex flex-col items-center justify-center">
+            <span class="text-2xl font-bold font-mono tabular-nums" style="color:${c}">${item.score}</span>
+            <span class="text-[11px] text-slate-400 font-mono">/100</span>
+          </div>
+        </div>
+
+        <div class="flex-1 min-w-0 space-y-2">
+          <div class="flex flex-wrap items-center gap-2 text-xs text-slate-400 font-mono tabular-nums">
+            ${bdg(item.v[0], k)}
+            <span aria-hidden="true">·</span>
+            <span>${esc(item.id)}</span>
+            <span aria-hidden="true">·</span>
+            <span>Confidence ${Math.round((cb.calibrated_confidence || 0) * 100)}%</span>
+            <span aria-hidden="true">·</span>
+            <span>${item.ms} ms</span>
+            <span aria-hidden="true">·</span>
+            <span>${esc(item.t)} UTC</span>
+          </div>
+          <h2 class="text-xl font-bold text-slate-50">${esc(item.v[1])}</h2>
+          <p class="font-mono text-xs text-slate-300 break-all">${esc(item.url)}</p>
+
+          <div class="flex flex-wrap items-center gap-x-6 gap-y-2 pt-2 text-xs text-slate-400 font-mono tabular-nums">
+            <span>Vector: <strong class="text-slate-100 font-medium">${esc(report.journey_type)}</strong></span>
+            <span>NLP: <strong class="text-slate-100 font-medium">${esc(nlp.present ? nlp.model_backend : "skipped")}</strong></span>
+            <span>Web Sandbox: <strong class="text-slate-100 font-medium">${esc(web.capture_status || "UNDEFINED")}</strong></span>
+            <span>Domain Entropy: <strong class="text-slate-100 font-medium">${targetDom.subdomain_entropy ?? 0}</strong></span>
+          </div>
         </div>
       </div>
-      <div class="flex-1 min-w-[260px]">
+
+      <div class="pt-4 border-t border-slate-800 flex flex-wrap items-center justify-between gap-3">
         <div class="flex flex-wrap items-center gap-2">
-          ${bdg(item.v[0], item.v[2])}
-          <span class="font-code-sm text-[11px] text-slate-500">${esc(item.id)} · ${esc(item.t)} UTC · ${item.ms}ms</span>
-          <span class="font-code-sm text-[11px] px-2 py-0.5 rounded bg-purple-50 text-purple-700 border border-purple-200">Confidence: ${Math.round(
-            (cb.calibrated_confidence || 0) * 100
-          )}%</span>
+          <button type="button" data-report-action="quarantine" class="px-3.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold whitespace-nowrap shrink-0 transition-colors">Quarantine Domain</button>
+          <button type="button" data-report-action="whitelist" class="px-3.5 py-1.5 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 text-slate-200 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors">Whitelist Entity</button>
+          <button type="button" data-report-action="false_positive" class="px-3.5 py-1.5 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 text-slate-200 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors">Mark False Positive</button>
+          <button type="button" data-report-action="escalate" class="px-3.5 py-1.5 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 text-slate-200 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors">Escalate Verdict</button>
         </div>
-        <h3 class="font-headline-md text-xl font-bold text-slate-900 mt-1">${esc(item.v[1])}</h3>
-        <p class="font-code-sm text-xs text-slate-600 break-all mt-1">${esc(item.url)}</p>
-        <p class="text-xs text-slate-700 mt-2 leading-relaxed">${esc(story.narrative_summary || "")}</p>
-        <div class="grid grid-cols-2 md:grid-cols-4 gap-2 mt-3 text-xs">
-          <div class="bg-[#F8F6F0] border border-[#E6E0D6] rounded p-2"><div class="text-slate-500 text-[10px] uppercase">Journey</div><div class="font-code-sm font-semibold">${esc(
-            report.journey_type
-          )}</div></div>
-          <div class="bg-[#F8F6F0] border border-[#E6E0D6] rounded p-2"><div class="text-slate-500 text-[10px] uppercase">NLP Backend</div><div class="font-code-sm font-semibold">${esc(
-            nlp.present ? nlp.model_backend + (nlp.distilbert_prediction ? ` (${nlp.distilbert_prediction})` : "") : "skipped"
-          )}</div></div>
-          <div class="bg-[#F8F6F0] border border-[#E6E0D6] rounded p-2"><div class="text-slate-500 text-[10px] uppercase">Web Sandbox</div><div class="font-code-sm font-semibold">${esc(
-            web.capture_status || "UNDEFINED"
-          )}</div></div>
-          <div class="bg-[#F8F6F0] border border-[#E6E0D6] rounded p-2"><div class="text-slate-500 text-[10px] uppercase">Domain Entropy</div><div class="font-code-sm font-semibold">${
-            targetDom.subdomain_entropy ?? 0
-          }</div></div>
+        <div class="flex items-center gap-2">
+          <button type="button" data-report-action="export_stix" class="px-3.5 py-1.5 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 text-slate-200 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors">Export STIX 2.1</button>
+          <button type="button" data-report-action="export_json" class="px-3.5 py-1.5 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 text-slate-200 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors">View JSON</button>
         </div>
       </div>
-    </div>
-    <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4">
-      <div class="bg-[#FAF8F5] border border-[#E6E0D6] rounded-lg p-3 space-y-2">
-        <div class="font-label-sm text-[10px] uppercase tracking-wider text-slate-500 font-bold">Multimodal Risk Radar</div>
-        ${radarBars}
+    </section>
+
+    <!-- Explainable AI (Ollama SLM) -->
+    <section class="bg-[#111827] border border-slate-800 rounded-xl p-6 space-y-4">
+      <div class="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-800">
+        <div class="space-y-0.5">
+          <h3 class="text-sm font-semibold text-slate-100">Explainable AI Phishing Analysis</h3>
+          <div class="text-xs font-mono ${slmStatusClass}">${esc(slmModeText)}${story.ollama_base_url ? ` · ${esc(story.ollama_base_url)}` : ""}</div>
+        </div>
+        <div class="flex items-center gap-2">
+          <button id="rerun-ollama-btn" type="button" class="px-3.5 py-1.5 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 text-slate-200 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors">Re-run with Ollama</button>
+          <button id="open-ollama-settings-btn" type="button" class="px-3.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold whitespace-nowrap shrink-0 transition-colors">Configure Ollama</button>
+        </div>
       </div>
-      <div class="bg-[#FAF8F5] border border-[#E6E0D6] rounded-lg p-3 text-xs space-y-1.5">
-        <div class="font-label-sm text-[10px] uppercase tracking-wider text-slate-500 font-bold">Evidence Confidence Boundary</div>
-        <div>Evaluated: <b>${esc((cb.modalities_evaluated || []).join(", ") || "none")}</b></div>
-        <div>Missing / Undefined: <b>${esc((cb.modalities_missing || []).join(", ") || "none")}</b></div>
-        <div>Corroborated Factors (+${tf.corroboration_bonus || 0} pts): <b>${esc(
-    (tf.corroborated_factors || []).join(" · ") || "None"
-  )}</b></div>
-        ${email.present ? `<div>Auth (SPF/DKIM/DMARC): <b>${esc(email.auth?.spf)} / ${esc(email.auth?.dkim)} / ${esc(email.auth?.dmarc)}</b></div>` : ""}
-        <div class="text-[11px] text-slate-500 pt-1">${esc(cb.boundary_note || "")}</div>
+
+      ${
+        story.slm_error
+          ? `<div class="rounded-lg border border-amber-700/60 bg-amber-950/50 px-3.5 py-2.5 text-xs text-amber-200">
+              <span class="font-semibold">Ollama note:</span> ${esc(story.slm_error)}. Showing grounded multi-signal phishing explanation instead.
+            </div>`
+          : ""
+      }
+
+      <p class="text-sm text-slate-200 leading-relaxed">${esc(story.narrative_summary || "")}</p>
+
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-6 pt-2">
+        <div class="space-y-2">
+          <h4 class="text-xs font-semibold text-slate-300">Why this was flagged</h4>
+          <ul class="space-y-1.5 text-xs text-slate-300 list-disc pl-4">
+            ${whyPoints.map((pt) => `<li class="leading-relaxed">${esc(pt)}</li>`).join("")}
+          </ul>
+        </div>
+        <div class="space-y-2">
+          <h4 class="text-xs font-semibold text-slate-300">Recommended containment actions</h4>
+          <ul class="space-y-1.5 text-xs text-slate-300 list-disc pl-4">
+            ${(story.recommended_actions || []).map((a) => `<li class="leading-relaxed">${esc(a)}</li>`).join("")}
+          </ul>
+        </div>
       </div>
+    </section>
+
+    <!-- Modality Breakdown & Evidence Confidence Boundary -->
+    <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <section class="bg-[#111827] border border-slate-800 rounded-xl p-5 space-y-3">
+        <h3 class="text-sm font-semibold text-slate-100">Phishing Vector Risk Breakdown</h3>
+        <div class="space-y-3">${radarBars}</div>
+      </section>
+
+      <section class="bg-[#111827] border border-slate-800 rounded-xl p-5 space-y-2.5 text-xs text-slate-300">
+        <h3 class="text-sm font-semibold text-slate-100 mb-3">Evidence Confidence Boundary</h3>
+        <div><span class="text-slate-400">Modalities evaluated:</span> <span class="font-mono text-slate-100">${esc((cb.modalities_evaluated || []).join(", ") || "none")}</span></div>
+        <div><span class="text-slate-400">Missing / Undefined:</span> <span class="font-mono text-slate-100">${esc((cb.modalities_missing || []).join(", ") || "none")}</span></div>
+        <div><span class="text-slate-400">Corroborated factors (+${tf.corroboration_bonus || 0} pts):</span> <span class="font-mono text-slate-100">${esc((tf.corroborated_factors || []).join(" · ") || "None")}</span></div>
+        ${email.present ? `<div><span class="text-slate-400">Email Auth (SPF/DKIM/DMARC):</span> <span class="font-mono text-slate-100">${esc(email.auth?.spf)} / ${esc(email.auth?.dkim)} / ${esc(email.auth?.dmarc)}</span></div>` : ""}
+        <p class="text-slate-400 pt-2 border-t border-slate-800 leading-relaxed">${esc(cb.boundary_note || "")}</p>
+      </section>
     </div>
-    <div class="mt-4 grid gap-2">${signalsHtml}</div>
+
+    <!-- Signal Evidence Rows -->
+    <section class="bg-[#111827] border border-slate-800 rounded-xl p-5 space-y-2">
+      <h3 class="text-sm font-semibold text-slate-100">Evaluated Phishing Signals (${(tf.signals || []).length})</h3>
+      <div class="divide-y divide-slate-800">${signalsHtml}</div>
+    </section>
+
     ${formsHtml}
     ${shotHtml}
-    <div class="mt-4">
-      <div class="font-label-sm text-[10px] uppercase tracking-wider text-slate-500 font-bold mb-2">7-Stage Attack Story (${esc(
-        story.generator_backend || "deterministic_grounded"
-      )})</div>
-      <div class="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-7 gap-2">${stagesHtml}</div>
-    </div>
+
+    <!-- 7-Stage Attack Story -->
+    <section class="bg-[#111827] border border-slate-800 rounded-xl p-5 space-y-3">
+      <h3 class="text-sm font-semibold text-slate-100">Phishing Kill-Chain Stages</h3>
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7 gap-3">${stagesHtml}</div>
+    </section>
   </div>`;
 }
 
-function renderReportIntoDashboard(item) {
-  let box = $("#live-result");
-  if (!box) {
-    box = document.createElement("div");
-    box.id = "live-result";
-    const a = $("#scan-mode-tabs");
-    (a.closest("section") || a.parentElement).after(box);
-  }
+function renderReportIntoDashboard(item, scroll = true) {
+  const box = $("#live-result");
+  if (!box) return;
   box.innerHTML = card(item);
-  box.scrollIntoView({ behavior: "smooth", block: "start" });
+  bindReportActions();
+  if (scroll) box.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
 async function runScan(raw) {
   const u = String(raw || "").trim();
-  if (!u) return alert("Enter a URL or domain first.");
+  if (!u) {
+    setScannerError("Enter a URL or domain to analyze.");
+    $("#target-url-input")?.focus();
+    return;
+  }
+  if (/\s/.test(u)) {
+    setScannerError("URL cannot contain spaces.");
+    $("#target-url-input")?.focus();
+    return;
+  }
+  setScannerError(null);
   const normalized = /^[a-z]+:\/\//i.test(u) ? u : `http://${u}`;
   go("threat-scanner");
+  switchScannerMode("url");
   const inp = $("#target-url-input");
   if (inp) inp.value = normalized;
-  toast("Running multimodal backend scan…");
+  renderScannerLoading(`Scanning ${normalized}…`);
   try {
     const { item } = await analyzeWithBackend({ target_url: normalized });
     renderReportIntoDashboard(item);
+    if (typeof refreshSidebarOllamaStatus === "function") refreshSidebarOllamaStatus();
     toast(`Scan complete: ${item.v[0]} (${item.score}/100)`);
   } catch (e) {
-    alert(e.message || "Scan failed");
+    setScannerError(e.message || "Scan failed");
+    renderScannerEmptyOrLatest();
   }
 }
 
 async function runEmailScan(rawEml) {
+  if (!String(rawEml || "").trim()) {
+    setScannerError("Paste email content or upload an .eml file first.");
+    return;
+  }
+  setScannerError(null);
   go("threat-scanner");
-  toast("Analyzing email with DistilBERT & RFC-5322 Forensics…");
+  switchScannerMode("email");
+  renderScannerLoading("Analyzing email headers, social-engineering intent, and destination URLs…");
   try {
     const { item } = await analyzeWithBackend({ raw_eml: rawEml });
     renderReportIntoDashboard(item);
+    if (typeof refreshSidebarOllamaStatus === "function") refreshSidebarOllamaStatus();
     toast(`Email scan complete: ${item.v[0]} (${item.score}/100)`);
   } catch (e) {
-    alert(e.message || "Email scan failed");
+    setScannerError(e.message || "Email scan failed");
+    renderScannerEmptyOrLatest();
   }
 }
 
 async function runVisualScan(file, landingUrl) {
+  if (!file) return;
+  setScannerError(null);
   go("threat-scanner");
-  toast("Running YOLO11n Form Detector + RTMDet-M Vision pipeline…");
+  switchScannerMode("visual");
+  renderScannerLoading("Running spoofed login form and brand identity analysis…");
   try {
     const fd = new FormData();
     fd.append("screenshot_file", file);
@@ -269,51 +510,46 @@ async function runVisualScan(file, landingUrl) {
     const infoEl = $("#visual-preview-info");
     if (infoEl && report.vision_analysis) {
       const v = report.vision_analysis;
-      infoEl.innerHTML = `<span class="font-label-sm text-[10px] text-red-600 uppercase tracking-wider font-bold">${esc(
-        v.vision_backend
-      )}</span>
-      <p class="font-headline-sm text-sm font-semibold text-slate-900">Brand: ${esc(
-        v.detected_primary_brand || "None detected"
-      )} (${Math.round((v.detected_brand_confidence || 0) * 100)}%) · Form: ${esc(v.form_classification || (v.visual_crp_detected ? "credential_form" : "none"))}</p>
-      <p class="font-body-sm text-xs text-slate-600">${esc(
-        v.brand_domain_mismatch_reason || "Vision inference complete and persisted to SQLite."
-      )}</p>`;
+      infoEl.innerHTML = `<div class="text-xs font-semibold text-slate-100">Brand: ${esc(v.detected_primary_brand || "None detected")} (${Math.round((v.detected_brand_confidence || 0) * 100)}%) · Form: ${esc(v.form_classification || (v.visual_crp_detected ? "credential_form" : "none"))}</div>
+      <p class="text-xs text-slate-400">${esc(v.brand_domain_mismatch_reason || "Vision inference complete and saved.")}</p>`;
     }
     toast(`Visual scan complete: ${item.v[0]} (${item.score}/100)`);
   } catch (e) {
-    alert(e.message || "Visual scan failed");
+    setScannerError(e.message || "Visual scan failed");
+    renderScannerEmptyOrLatest();
   }
 }
 
 const V = {
   overview() {
-    return pg("Overview", "Live telemetry from SQLite investigations database.", `<div id="ov-body" class="text-sm text-slate-500">Loading live metrics…</div>`);
+    return pg("Overview", "Phishing investigation history, severity metrics, and quick access to saved reports.", `<div id="ov-body" class="text-sm text-slate-400">Loading investigations…</div>`);
   },
   "brand-intelligence"() {
     return pg(
       "Brand Intelligence",
-      "Monitored brand registry, live lookalike checks, and Logo Detection (RTMDet-M + YOLO11n + Brand Palettes).",
+      "Monitored brand registry, lookalike domain detection, and logo spoofing verification.",
       bx(
-        "Check a domain",
-        `<div class="flex gap-2"><input id="br-in" class="flex-1 border border-[#E6E0D6] rounded px-3 py-2 font-code-sm text-sm" placeholder="e.g. paypa1-secure.com"/>${btn(
-          "br-go",
-          "Check"
-        )}</div><div id="br-out" class="mt-3 text-sm"></div>`
-      ) + '<div id="br-table">Loading monitored brands…</div>'
+        "Check a Domain for Lookalike Impersonation",
+        `<div class="flex flex-col sm:flex-row gap-2">
+          <input id="br-in" class="flex-1 border border-slate-700 bg-[#0B1120] rounded-lg px-3.5 py-2 font-mono text-sm text-slate-100 placeholder:text-slate-500 focus:border-red-500 focus:outline-none" placeholder="e.g. paypa1-secure.com">
+          ${btn("br-go", "Check Domain")}
+        </div>
+        <div id="br-out" class="mt-3 text-sm"></div>`
+      ) + '<div id="br-table" class="text-sm text-slate-400">Loading monitored brands…</div>'
     );
   },
   "threat-intelligence"() {
     return pg(
       "Threat Intelligence",
-      "Persistent IOC feed, SQLite policy lists, and STIX 2.1 bundle export.",
-      `<div id="ti-body" class="text-sm text-slate-500">Loading threat intelligence from database…</div>`
+      "Confirmed phishing IOC feed, domain quarantine policies, and STIX 2.1 bundle export.",
+      `<div id="ti-body" class="text-sm text-slate-400">Loading threat intelligence…</div>`
     );
   },
   "model-performance"() {
     return pg(
-      "Model Performance",
-      "Live status and benchmark metrics for YOLO11n, RTMDet-M (609 classes), and Multimodal Fusion.",
-      `<div id="mp-body" class="text-sm text-slate-500">Loading model telemetry…</div>`
+      "Models & Ollama AI",
+      "Configure Ollama explanation runtime, adjust risk sensitivity, and inspect active phishing detection models.",
+      `<div id="mp-body" class="text-sm text-slate-400">Loading runtime settings and model metrics…</div>`
     );
   },
 };
@@ -328,139 +564,356 @@ const BIND = {
     const crit = (stats.by_severity?.CRITICAL || 0) + (stats.by_severity?.HIGH || 0);
     const susp = stats.by_severity?.MEDIUM || 0;
     const avgScore = hist.length ? Math.round(hist.reduce((a, r) => a + r.score, 0) / hist.length) : 0;
-    $("#ov-body").innerHTML =
-      `<div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">${[
-        ["Total scans (DB)", stats.total_investigations],
-        ["Critical / High", crit],
-        ["Medium / Suspicious", susp],
-        ["Avg risk score", avgScore],
-      ]
-        .map(
-          (x) =>
-            `<div class="bg-white border border-[#E6E0D6] rounded-xl p-4"><div class="text-[11px] uppercase text-slate-500">${x[0]}</div><div class="font-headline-lg text-3xl font-bold text-slate-900">${x[1]}</div></div>`
-        )
-        .join("")}</div>` +
-      bx(
-        "Recent investigations",
-        hist.length ? tbl(["ID", "Target", "Score", "Severity", "Time"], hist.slice(0, 8).map(rowH)) : '<p class="text-sm text-slate-500">No scans in database yet — run Quick Scan.</p>'
-      ) +
-      btn("ov-scan", "Run Quick Scan");
-    $("#ov-scan").onclick = quick;
+
+    let filterQuery = "";
+    let filterSev = "ALL";
+
+    const renderOverviewTable = () => {
+      const filtered = hist.filter((r) => {
+        const matchesSev = filterSev === "ALL" || String(r.v[0]).toUpperCase() === filterSev;
+        const q = filterQuery.trim().toLowerCase();
+        const matchesQ = !q || r.host.toLowerCase().includes(q) || r.url.toLowerCase().includes(q) || r.id.toLowerCase().includes(q);
+        return matchesSev && matchesQ;
+      });
+      const wrap = $("#ov-table-wrap");
+      if (!wrap) return;
+      if (!filtered.length) {
+        wrap.innerHTML = `<div class="py-8 text-center space-y-3">
+          <p class="text-sm text-slate-400">${hist.length ? "No investigations match your current filter." : "No phishing investigations recorded yet."}</p>
+          ${btn("ov-empty-scan", hist.length ? "Clear Filters" : "Run First Scan")}
+        </div>`;
+        const b = $("#ov-empty-scan");
+        if (b) {
+          b.onclick = hist.length
+            ? () => {
+                filterQuery = "";
+                filterSev = "ALL";
+                $("#ov-search").value = "";
+                $$("button[data-ov-sev]").forEach((x) => {
+                  const act = x.dataset.ovSev === "ALL";
+                  x.className = `px-3 py-1.5 rounded-md text-xs whitespace-nowrap shrink-0 ${act ? "bg-red-600 text-white font-semibold" : "text-slate-300 hover:text-white font-medium"}`;
+                });
+                renderOverviewTable();
+              }
+            : quick;
+        }
+        return;
+      }
+      wrap.innerHTML = tbl(
+        ["ID", "Target", "Score", "Severity", "Timestamp"],
+        filtered.slice(0, 25).map(rowH),
+        filtered.slice(0, 25).map((r) => `data-inv-row="${esc(r.id)}" style="cursor:pointer"`)
+      );
+      $$("tr[data-inv-row]").forEach((tr) => {
+        tr.onclick = async () => {
+          try {
+            const { item } = await loadInvestigationById(tr.dataset.invRow);
+            go("threat-scanner");
+            renderReportIntoDashboard(item, true);
+          } catch (e) {
+            toast(e.message || "Failed to load investigation");
+          }
+        };
+      });
+    };
+
+    $("#ov-body").innerHTML = `
+      <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        ${[
+          ["Total Scans", stats.total_investigations],
+          ["Critical & High", crit],
+          ["Medium Risk", susp],
+          ["Avg Threat Score", `${avgScore}/100`],
+        ]
+          .map(
+            ([label, val]) => `<div class="bg-[#111827] border border-slate-800 rounded-xl p-5">
+              <div class="text-xs font-medium text-slate-400">${label}</div>
+              <div class="text-2xl sm:text-3xl font-bold font-mono text-slate-50 mt-1 tabular-nums">${val}</div>
+            </div>`
+          )
+          .join("")}
+      </div>
+      ${bx(
+        "Investigation History",
+        `<div class="flex flex-col md:flex-row md:items-center justify-between gap-3 mb-4">
+          <input id="ov-search" type="text" placeholder="Filter by domain, URL, or ID…" class="w-full md:w-72 border border-slate-700 bg-[#0B1120] rounded-lg px-3 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-red-500 focus:outline-none">
+          <div class="inline-flex flex-wrap items-center gap-1 p-1 bg-slate-950 rounded-lg border border-slate-800">
+            ${["ALL", "CRITICAL", "HIGH", "MEDIUM", "BENIGN"]
+              .map(
+                (s) =>
+                  `<button type="button" data-ov-sev="${s}" class="px-3 py-1.5 rounded-md text-xs whitespace-nowrap shrink-0 ${
+                    s === "ALL" ? "bg-red-600 text-white font-semibold" : "text-slate-300 hover:text-white font-medium"
+                  }">${s === "ALL" ? "All" : s.charAt(0) + s.slice(1).toLowerCase()}</button>`
+              )
+              .join("")}
+          </div>
+        </div>
+        <div id="ov-table-wrap"></div>`
+      )}`;
+
+    $("#ov-search").oninput = (e) => {
+      filterQuery = e.target.value;
+      renderOverviewTable();
+    };
+    $$("button[data-ov-sev]").forEach((b) => {
+      b.onclick = () => {
+        filterSev = b.dataset.ovSev;
+        $$("button[data-ov-sev]").forEach((x) => {
+          const act = x.dataset.ovSev === filterSev;
+          x.className = `px-3 py-1.5 rounded-md text-xs whitespace-nowrap shrink-0 ${
+            act ? "bg-red-600 text-white font-semibold" : "text-slate-300 hover:text-white font-medium"
+          }`;
+        });
+        renderOverviewTable();
+      };
+    });
+    renderOverviewTable();
   },
+
   async "brand-intelligence"() {
-    $("#br-go").onclick = async () => {
+    const runCheck = async () => {
       const val = ($("#br-in").value || "").trim();
-      if (!val) return;
+      if (!val) {
+        $("#br-out").innerHTML = `<span class="text-amber-400 text-xs">Enter a domain or URL to check.</span>`;
+        return;
+      }
       try {
         const d = await apiJson("/api/v1/domain/check", {
           method: "POST",
           body: JSON.stringify({ domain_or_url: val }),
         });
         if (d.typosquat_match && d.typosquat_match.is_lookalike) {
-          $("#br-out").innerHTML =
-            bdg(`LOOKALIKE (${d.typosquat_match.technique.toUpperCase()})`, "c") +
-            ` <b>${esc(d.registered_domain)}</b> impersonates <b>${esc(d.typosquat_match.target_brand)}</b> (official: ${esc(
-              d.typosquat_match.official_domain
-            )}, risk ${(d.domain_risk_score * 100).toFixed(0)}%).`;
+          $("#br-out").innerHTML = `${bdg(`LOOKALIKE (${d.typosquat_match.technique.toUpperCase()})`, "c")} <span class="text-slate-200 ml-2"><strong>${esc(d.registered_domain)}</strong> impersonates <strong>${esc(d.typosquat_match.target_brand)}</strong> (official: ${esc(d.typosquat_match.official_domain)}, risk ${Math.round(d.domain_risk_score * 100)}%).</span>`;
         } else {
-          $("#br-out").innerHTML =
-            bdg(d.domain_risk_score >= 0.35 ? "SUSPICIOUS" : "NO LOOKALIKE", d.domain_risk_score >= 0.35 ? "w" : "s") +
-            ` ${esc(d.registered_domain || d.host)} · flags: ${esc((d.flags || []).join(", ") || "none")}`;
+          $("#br-out").innerHTML = `${bdg(d.domain_risk_score >= 0.35 ? "SUSPICIOUS" : "NO LOOKALIKE", d.domain_risk_score >= 0.35 ? "w" : "s")} <span class="text-slate-200 ml-2">${esc(d.registered_domain || d.host)} · flags: ${esc((d.flags || []).join(", ") || "none")}</span>`;
         }
       } catch (e) {
-        $("#br-out").innerHTML = `<span class="text-red-700">${esc(e.message)}</span>`;
+        $("#br-out").innerHTML = `<span class="text-red-400">${esc(e.message)}</span>`;
       }
+    };
+    $("#br-go").onclick = runCheck;
+    $("#br-in").onkeydown = (e) => {
+      if (e.key === "Enter") runCheck();
     };
     try {
       const data = await apiJson("/api/v1/brands");
       $("#br-table").innerHTML = bx(
-        "Monitored brands (Registry + SQLite hits)",
+        "Monitored Brand Registry",
         tbl(
-          ["Brand", "Official domains", "Impersonation hits"],
+          ["Brand", "Official Domains", "Impersonation Hits"],
           data.brands.map((b) => [
-            esc(b.name),
-            `<span class="font-code-sm text-xs">${esc(b.official_domains.slice(0, 3).join(", "))}</span>`,
-            `<span class="font-code-sm font-bold">${b.impersonation_hits}</span>`,
+            `<span class="font-medium text-slate-100">${esc(b.name)}</span>`,
+            `<span class="font-mono text-xs text-slate-400">${esc(b.official_domains.slice(0, 3).join(", "))}</span>`,
+            `<span class="font-mono font-semibold text-slate-100 tabular-nums">${b.impersonation_hits}</span>`,
           ])
         )
       );
-    } catch (_) {}
+    } catch (e) {
+      $("#br-table").innerHTML = bx("Monitored Brand Registry", `<p class="text-sm text-red-400">${esc(e.message)}</p>`);
+    }
   },
+
   async "threat-intelligence"() {
     await refreshHistoryFromDb();
     await refreshPoliciesFromDb();
     const ioc = hist.filter((r) => r.score >= 45);
-    const stixPreview =
-      currentReport && currentReport.investigation_id
-        ? JSON.stringify(await apiJson(`/api/v1/investigations/${encodeURIComponent(currentReport.investigation_id)}/export?format=stix`), null, 2)
-        : JSON.stringify(
-            {
-              type: "bundle",
-              spec_version: "2.1",
-              objects: ioc.map((r) => ({
-                type: "indicator",
-                pattern: `[domain-name:value = '${r.host}']`,
-                labels: [r.v[0].toLowerCase()],
-                confidence: r.score,
-              })),
-            },
-            null,
-            2
-          );
+    let stixPreview = "";
+    if (currentReport && currentReport.investigation_id) {
+      try {
+        stixPreview = JSON.stringify(
+          await apiJson(`/api/v1/investigations/${encodeURIComponent(currentReport.investigation_id)}/export?format=stix`),
+          null,
+          2
+        );
+      } catch (_) {}
+    }
+    if (!stixPreview) {
+      stixPreview = JSON.stringify(
+        {
+          type: "bundle",
+          spec_version: "2.1",
+          objects: ioc.map((r) => ({
+            type: "indicator",
+            pattern: `[domain-name:value = '${r.host}']`,
+            labels: [r.v[0].toLowerCase()],
+            confidence: r.score,
+          })),
+        },
+        null,
+        2
+      );
+    }
+
+    const policiesHtml = policyRowsCache.length
+      ? tbl(
+          ["Domain", "Policy", "Reason", "Action"],
+          policyRowsCache.map((p) => [
+            `<span class="font-mono text-xs text-slate-100">${esc(p.domain)}</span>`,
+            bdg(p.policy_type, p.policy_type === "QUARANTINED" ? "c" : p.policy_type === "WHITELISTED" ? "s" : "w"),
+            `<span class="text-xs text-slate-400">${esc(p.reason || "—")}</span>`,
+            `<button type="button" data-del-policy="${esc(p.domain)}" class="text-xs font-semibold text-red-400 hover:text-red-300 hover:underline">Remove</button>`,
+          ])
+        )
+      : `<p class="text-sm text-slate-400">No domain policies saved yet. Use Quarantine, Whitelist, or False Positive on any scan report.</p>`;
+
     $("#ti-body").innerHTML =
       bx(
-        "IOC feed (DB Investigations score ≥ 45)",
+        "Phishing IOC Feed (Score ≥ 45)",
         ioc.length
           ? tbl(
               ["Indicator", "Type", "Score", "Severity"],
-              ioc.map((r) => [`<span class="font-code-sm text-xs">${esc(r.host)}</span>`, "domain", r.score, bdg(r.v[0], r.v[2])])
+              ioc.map((r) => [
+                `<span class="font-mono text-xs text-slate-100">${esc(r.host)}</span>`,
+                `<span class="text-xs text-slate-400">domain</span>`,
+                `<span class="font-mono text-xs font-semibold text-slate-100 tabular-nums">${r.score}/100</span>`,
+                bdg(r.v[0], r.v[2]),
+              ])
             )
-          : '<p class="text-sm text-slate-500">No high-risk indicators recorded yet.</p>'
+          : '<p class="text-sm text-slate-400">No high-risk phishing indicators recorded yet.</p>'
       ) +
+      bx("Domain Policy Rules", policiesHtml) +
       bx(
-        "Persisted Analyst Domain Policies (SQLite)",
-        [
-          ["Quarantined", policyCache.QUARANTINED],
-          ["Whitelisted", policyCache.WHITELISTED],
-          ["False Positives", policyCache.FALSE_POSITIVE],
-        ]
-          .map(
-            ([label, list]) =>
-              `<div class="text-sm mb-1.5"><b>${label}:</b> <span class="font-code-sm text-xs">${
-                list.length ? list.map(esc).join(", ") : "none"
-              }</span></div>`
-          )
-          .join("")
-      ) +
-      bx("STIX 2.1 Bundle", `<pre class="bg-[#EFECE6] border border-[#E2DDD5] rounded p-3 font-code-sm text-xs overflow-x-auto max-h-80">${esc(stixPreview)}</pre>`);
+        "STIX 2.1 Bundle Preview",
+        `<div class="flex justify-end mb-2">
+          <button id="copy-stix-btn" type="button" class="px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 text-slate-200 text-xs font-semibold">Copy Bundle</button>
+        </div>
+        <pre class="bg-[#0B1120] border border-slate-800 rounded-lg p-4 font-mono text-xs text-slate-200 overflow-x-auto max-h-80">${esc(stixPreview)}</pre>`
+      );
+
+    $("#copy-stix-btn").onclick = () => {
+      navigator.clipboard.writeText(stixPreview).then(
+        () => toast("STIX 2.1 bundle copied"),
+        () => toast("Copy blocked by browser")
+      );
+    };
+
+    $$("button[data-del-policy]").forEach((b) => {
+      b.onclick = async () => {
+        try {
+          await apiJson(`/api/v1/policies/${encodeURIComponent(b.dataset.delPolicy)}`, { method: "DELETE" });
+          toast(`Removed policy for ${b.dataset.delPolicy}`);
+          BIND["threat-intelligence"]();
+        } catch (e) {
+          toast(e.message || "Failed to remove policy");
+        }
+      };
+    });
   },
+
   async "model-performance"() {
     try {
-      const data = await apiJson("/api/v1/models/metrics");
+      const [settings, metrics] = await Promise.all([apiJson("/api/v1/settings"), apiJson("/api/v1/models/metrics")]);
+      const ollama = metrics.ollama || {};
+
+      const renderOllamaStatusBox = (res) => {
+        const box = $("#ollama-test-result");
+        if (!box) return;
+        if (!res.reachable) {
+          box.className = "rounded-lg border border-amber-700/60 bg-amber-950/50 p-3.5 text-xs text-amber-200 space-y-1";
+          box.innerHTML = `<div class="font-semibold">Ollama unreachable at ${esc(res.base_url || settings.ollama_base_url)}</div>
+            <div>Error: ${esc(res.error || "Connection refused")}. While offline, LookAlike automatically uses deterministic multi-signal explanations.</div>`;
+        } else {
+          const avail = (res.models_available || []).map((m) => `<button type="button" data-pick-model="${esc(m)}" class="font-mono text-xs text-emerald-300 hover:underline mr-3">${esc(m)}</button>`).join("");
+          box.className = "rounded-lg border border-emerald-700/60 bg-emerald-950/50 p-3.5 text-xs text-emerald-200 space-y-1.5";
+          box.innerHTML = `<div class="font-semibold">Connected to Ollama at ${esc(res.base_url)} (${res.model_ready ? `model '${esc(res.model)}' ready` : `model '${esc(res.model)}' not pulled yet`})</div>
+            ${avail ? `<div>Available models (click to select): ${avail}</div>` : "<div>No models pulled in Ollama yet. Run <code class='font-mono'>ollama pull qwen2.5:3b</code>.</div>"}`;
+          $$("button[data-pick-model]").forEach((mb) => {
+            mb.onclick = () => {
+              const inp = $("#cfg-ollama-model");
+              if (inp) inp.value = mb.dataset.pickModel;
+            };
+          });
+        }
+      };
+
       $("#mp-body").innerHTML =
         bx(
-          `Active Runtime Backends: Vision=${esc(data.active_backends.vision)}`,
-          data.models
-            .map((m) => {
-              const barPct = Math.round((m.f1_score || m.map50 || (m.active ? 1.0 : 0.4)) * 100);
+          "Ollama Explanation AI Configuration",
+          `<div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div class="space-y-1.5">
+              <label for="cfg-ollama-url" class="block text-xs font-semibold text-slate-300">Ollama Base URL</label>
+              <input id="cfg-ollama-url" type="text" value="${esc(settings.ollama_base_url || "http://localhost:11434")}" class="w-full border border-slate-700 bg-[#0B1120] rounded-lg px-3 py-2 font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:border-red-500 focus:outline-none" placeholder="http://localhost:11434">
+            </div>
+            <div class="space-y-1.5">
+              <label for="cfg-ollama-model" class="block text-xs font-semibold text-slate-300">Ollama Model Name</label>
+              <input id="cfg-ollama-model" type="text" value="${esc(settings.ollama_model || "qwen2.5:3b")}" class="w-full border border-slate-700 bg-[#0B1120] rounded-lg px-3 py-2 font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:border-red-500 focus:outline-none" placeholder="qwen2.5:3b">
+            </div>
+          </div>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4 items-center">
+            <label class="inline-flex items-center gap-2.5 text-xs font-medium text-slate-300 cursor-pointer">
+              <input id="cfg-slm-enabled" type="checkbox" ${settings.slm_enabled ? "checked" : ""} class="rounded border-slate-600 bg-[#0B1120] text-red-600 focus:ring-red-500">
+              <span>Enable Ollama Explanation AI on scans</span>
+            </label>
+            <div class="space-y-1">
+              <div class="flex justify-between text-xs text-slate-300">
+                <label for="cfg-sensitivity" class="font-medium">Risk Sensitivity Offset</label>
+                <span id="cfg-sensitivity-val" class="font-mono font-semibold tabular-nums text-slate-100">${settings.sensitivity_offset ?? 0}</span>
+              </div>
+              <input id="cfg-sensitivity" type="range" min="-5" max="5" step="1" value="${settings.sensitivity_offset ?? 0}" class="w-full accent-red-600">
+            </div>
+          </div>
+          <div class="flex flex-wrap items-center gap-2 mt-5">
+            ${btn("cfg-save-test", "Save & Test Ollama")}
+            ${btn("cfg-test-only", "Test Connection", "border border-slate-700 bg-slate-900 hover:bg-slate-800 text-slate-200")}
+          </div>
+          <div id="ollama-test-result" class="mt-4"></div>`
+        ) +
+        bx(
+          "Phishing Detection & Reasoning Engines",
+          tbl(
+            ["Engine", "Role", "Benchmark / Endpoint", "Status"],
+            metrics.models.map((m) => {
               const statsTxt = m.f1_score
                 ? `Acc ${(m.accuracy * 100).toFixed(2)}% · F1 ${(m.f1_score * 100).toFixed(2)}%`
                 : m.map50
                 ? `P ${m.precision} · R ${m.recall} · mAP@50 ${m.map50}`
-                : m.classes
-                ? `${m.classes} classes (${m.input_size})`
-                : `${m.modalities.length} modalities`;
-              return `<div class="mb-4">
-                <div class="flex flex-wrap justify-between items-center text-sm mb-1">
-                  <span class="font-semibold text-slate-900">${esc(m.name)} ${bdg(m.active ? "ACTIVE" : "STANDBY", m.active ? "s" : "w")}</span>
-                  <span class="font-code-sm text-xs text-slate-600">${esc(statsTxt)}</span>
-                </div>
-                <div class="text-xs text-slate-500 mb-1">${esc(m.role)} · ${esc(m.dataset || "")}</div>
-                <div class="h-2 bg-[#EFECE6] rounded"><div class="h-2 rounded" style="width:${barPct}%;background:#7C3AED"></div></div>
-              </div>`;
+                : `${m.dataset || (m.modalities ? `${m.modalities.length} modalities` : "Active")}`;
+              return [
+                `<span class="font-semibold text-slate-100">${esc(m.name)}</span>`,
+                `<span class="text-xs text-slate-400">${esc(m.role)}</span>`,
+                `<span class="font-mono text-xs text-slate-300 tabular-nums">${esc(statsTxt)}</span>`,
+                bdg(m.active ? "ACTIVE" : "STANDBY", m.active ? "s" : "w"),
+              ];
             })
-            .join("")
+          )
         );
+
+      renderOllamaStatusBox(ollama);
+
+      $("#cfg-sensitivity").oninput = (e) => {
+        $("#cfg-sensitivity-val").textContent = e.target.value;
+      };
+
+      $("#cfg-test-only").onclick = async () => {
+        const res = await apiJson("/api/v1/ollama/test", {
+          method: "POST",
+          body: JSON.stringify({
+            ollama_base_url: $("#cfg-ollama-url").value.trim(),
+            ollama_model: $("#cfg-ollama-model").value.trim(),
+          }),
+        });
+        renderOllamaStatusBox(res);
+      };
+
+      $("#cfg-save-test").onclick = async () => {
+        try {
+          await apiJson("/api/v1/settings", {
+            method: "PATCH",
+            body: JSON.stringify({
+              slm_enabled: $("#cfg-slm-enabled").checked,
+              ollama_base_url: $("#cfg-ollama-url").value.trim(),
+              ollama_model: $("#cfg-ollama-model").value.trim(),
+              sensitivity_offset: Number($("#cfg-sensitivity").value),
+            }),
+          });
+          const res = await apiJson("/api/v1/ollama/test", { method: "POST", body: "{}" });
+          renderOllamaStatusBox(res);
+          if (typeof refreshSidebarOllamaStatus === "function") refreshSidebarOllamaStatus();
+          toast(res.reachable ? "Ollama connected and settings saved." : "Settings saved (Ollama currently unreachable).");
+        } catch (e) {
+          toast(e.message || "Failed to save settings");
+        }
+      };
     } catch (e) {
       $("#mp-body").innerHTML = bx("Error", esc(e.message));
     }

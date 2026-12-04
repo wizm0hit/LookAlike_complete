@@ -1,6 +1,6 @@
-// Login-screenshot layout & YOLO11n form detector analysis (backend + client alignment checks)
+// Login-screenshot layout & form detector analysis
 async function analyzeLayout(src, name) {
-  toast("Analyzing login screenshot layout with YOLO11n…");
+  toast("Analyzing login screenshot layout…");
   try {
     const data = await apiJson("/api/v1/vision/analyze", {
       method: "POST",
@@ -23,25 +23,25 @@ async function analyzeLayout(src, name) {
       ? forms
           .map(
             (f, idx) =>
-              `<div class="text-sm py-1.5 border-t border-[#E6E0D6]">
-                <b>Form ${idx + 1}:</b> ${bdg(f.classification, f.classification.includes("credential") ? "c" : "w")}
-                <span class="font-code-sm text-xs text-slate-600 ml-2">inputs=${f.input_count} · buttons=${f.button_count} · labels=${f.label_count} · conf=${f.confidence}</span>
+              `<div class="text-xs py-2 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2 text-slate-200">
+                <div><strong>Form ${idx + 1}:</strong> ${bdg(f.classification, f.classification.includes("credential") ? "c" : "w")}</div>
+                <span class="font-mono text-slate-400 tabular-nums">inputs=${f.input_count} · buttons=${f.button_count} · labels=${f.label_count} · conf=${f.confidence}</span>
               </div>`
           )
           .join("")
-      : `<div class="text-sm text-slate-600 py-2">Detected ${ui.length} UI element(s) via ${esc(data.vision_backend)}.</div>`;
+      : `<div class="text-xs text-slate-400 py-2">Detected ${ui.length} UI element(s) via ${esc(data.vision_backend)}.</div>`;
 
     const imgUrl = data.annotated_image_url || src;
     const m = modal(
-      `Login layout & YOLO11n analysis: ${esc(name)}`,
-      `<div class="flex items-center gap-3 mb-3">
-        <b class="font-headline-lg text-4xl">${score}<span class="text-base text-slate-500">/100</span></b>
+      `Login Layout Analysis: ${esc(name)}`,
+      `<div class="flex flex-wrap items-center gap-3 mb-3">
+        <span class="text-3xl font-bold font-mono text-slate-100 tabular-nums">${score}<span class="text-sm text-slate-400">/100</span></span>
         ${bdg(verdict[0], verdict[1])}
-        <span class="font-code-sm text-xs text-slate-500">${esc(data.vision_backend)} · ${data.latency_ms}ms</span>
+        <span class="font-mono text-xs text-slate-400 tabular-nums">${esc(data.vision_backend)} · ${data.latency_ms}ms</span>
       </div>
-      <img src="${imgUrl}" class="max-h-72 mx-auto border border-[#E6E0D6] rounded mb-3">
+      <img src="${imgUrl}" alt="Annotated login layout" referrerpolicy="no-referrer" class="max-h-72 mx-auto border border-slate-700 rounded-lg mb-3">
       ${details}
-      <div class="mt-3">${btn("lay-logo", "Run brand logo check on this image", "border border-[#E6E0D6] text-slate-700")}</div>`
+      <div class="mt-4">${btn("lay-logo", "Run Brand Logo Check", "border border-slate-700 bg-slate-900 hover:bg-slate-800 text-slate-200")}</div>`
     );
     m.querySelector("#lay-logo").onclick = () => {
       m.remove();
@@ -69,11 +69,13 @@ function pickLayout() {
 const vcd = V["credential-detection"];
 V["credential-detection"] = () =>
   vcd() +
+  `<div class="max-w-7xl mx-auto px-4 sm:px-8 pb-8">` +
   bx(
-    "Login Screenshot Layout & Form Detection (YOLO11n)",
-    '<p class="text-sm text-slate-600 mb-3">Upload a webpage screenshot. The backend YOLO11n form detector locates inputs, buttons, labels, and logos, groups forms, and classifies credential harvesting layouts.</p>' +
+    "Login Screenshot Form Detection",
+    `<p class="text-sm text-slate-400 mb-4">Upload a webpage screenshot to detect form geometry, input fields, and credential-harvesting layouts.</p>` +
       btn("lay-open", "Upload Login Screenshot")
-  );
+  ) +
+  `</div>`;
 const bcd = BIND["credential-detection"];
 BIND["credential-detection"] = () => {
   bcd();

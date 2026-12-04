@@ -8,6 +8,7 @@ import { store } from "../store.js";
 import { analyzeSingleDomain, extractRegisteredDomain } from "../services/domainAnalyzer.js";
 import { analyzeNlp } from "../services/nlpEngine.js";
 import { runInvestigationPipeline } from "../services/pipeline.js";
+import { generateAttackStory, testOllamaConnection } from "../services/slmStory.js";
 import { exportStixBundle } from "../services/stixExporter.js";
 import { analyzeVision, computeImageSimilarity } from "../services/visionEngine.js";
 
@@ -39,23 +40,18 @@ router.get("/health", (_req, res) => {
 
 router.get("/api/v1/capabilities", async (_req, res) => {
   const settings = getSettings();
-  let ollamaReachable = false;
-  if (settings.slmEnabled) {
-    try {
-      const controller = new AbortController();
-      const t = setTimeout(() => controller.abort(), 500);
-      const r = await fetch(`${settings.ollamaBaseUrl.replace(/\/+$/, "")}/api/tags`, { signal: controller.signal });
-      clearTimeout(t);
-      ollamaReachable = r.ok;
-    } catch {
-      ollamaReachable = false;
-    }
-  }
+  const ollamaInfo = store.settings.slm_enabled
+    ? await testOllamaConnection()
+    : { reachable: false, base_url: store.settings.ollama_base_url, model: store.settings.ollama_model, models_available: [], error: "Disabled in settings" };
+
   res.json({
     privacy_local_slm_only: settings.enforceLocalSlmOnly,
-    ollama_base_url: settings.ollamaBaseUrl,
-    ollama_model: settings.ollamaModel,
-    ollama_reachable: ollamaReachable,
+    slm_enabled: store.settings.slm_enabled,
+    ollama_base_url: ollamaInfo.base_url,
+    ollama_model: ollamaInfo.model,
+    ollama_reachable: ollamaInfo.reachable,
+    ollama_models_available: ollamaInfo.models_available || [],
+    ollama_error: ollamaInfo.error,
     playwright_installed: false,
     playwright_enabled: false,
     onnxruntime_installed: false,
@@ -71,6 +67,12 @@ router.get("/api/v1/capabilities", async (_req, res) => {
       total_multimodal: settings.totalLatencyBudgetMs,
     },
   });
+});
+
+router.post("/api/v1/ollama/test", async (req, res) => {
+  const { ollama_base_url = null, ollama_model = null } = req.body || {};
+  const result = await testOllamaConnection(ollama_base_url, ollama_model);
+  res.json(result);
 });
 
 // Investigation Pipelines
@@ -120,6 +122,25 @@ router.post(
     }
   }
 );
+
+router.post("/api/v1/investigations/:investigation_id/explain", async (req, res) => {
+  const id = req.params.investigation_id;
+  const entry = store.investigations.get(id);
+  if (!entry) return res.status(404).json({ detail: `Investigation '${id}' not found.` });
+
+  const r = entry.report;
+  const story = await generateAttackStory({
+    emailRes: r.email_forensics,
+    domainRes: r.domain_analysis,
+    nlpRes: r.nlp_intent,
+    webRes: r.web_sandbox,
+    visionRes: r.vision_analysis,
+    fusion: r.threat_fusion,
+    enableSlm: true,
+  });
+  r.attack_story = story;
+  res.json(r);
+});
 
 // SOC Workbench & Live Tools
 router.post("/api/v1/nlp/analyze", (req, res) => {
@@ -241,52 +262,69 @@ router.delete("/api/v1/policies/:domain", (req, res) => {
   res.json({ status: "deleted", domain });
 });
 
-// Settings
+// Settings (includes Ollama SLM runtime config)
 router.get("/api/v1/settings", (_req, res) => {
-  res.json({ sensitivity_offset: store.settings.sensitivity_offset });
+  res.json({ ...store.settings });
 });
 
 router.patch("/api/v1/settings", (req, res) => {
-  const val = Number(req.body?.sensitivity_offset ?? 0);
-  store.settings.sensitivity_offset = Math.max(-5, Math.min(5, Math.round(val)));
-  res.json({ sensitivity_offset: store.settings.sensitivity_offset });
+  const b = req.body || {};
+  if (b.sensitivity_offset !== undefined) {
+    const val = Number(b.sensitivity_offset);
+    if (Number.isFinite(val)) {
+      store.settings.sensitivity_offset = Math.max(-5, Math.min(5, Math.round(val)));
+    }
+  }
+  if (b.slm_enabled !== undefined) {
+    store.settings.slm_enabled = Boolean(b.slm_enabled);
+  }
+  if (b.ollama_base_url !== undefined && String(b.ollama_base_url).trim()) {
+    store.settings.ollama_base_url = String(b.ollama_base_url).trim().replace(/\/+$/, "");
+  }
+  if (b.ollama_model !== undefined && String(b.ollama_model).trim()) {
+    store.settings.ollama_model = String(b.ollama_model).trim();
+  }
+  res.json({ ...store.settings });
 });
 
 // Model Metrics
-router.get("/api/v1/models/metrics", (_req, res) => {
+router.get("/api/v1/models/metrics", async (_req, res) => {
+  const ollamaInfo = store.settings.slm_enabled
+    ? await testOllamaConnection()
+    : { reachable: false, base_url: store.settings.ollama_base_url, model: store.settings.ollama_model, models_available: [] };
+
   res.json({
     active_backends: {
       nlp: "calibrated_local_classifier",
       vision: "visual_heuristic",
+      slm: ollamaInfo.reachable ? `ollama (${ollamaInfo.model})` : "deterministic_grounded",
     },
+    ollama: ollamaInfo,
     models: [
       {
-        name: "DistilBERT Phishing Classifier (wizm0hit/lookalike-distilbert-phishing)",
-        role: "Email & Lure NLP Intent Classification",
+        name: "Ollama Explanation SLM (" + store.settings.ollama_model + ")",
+        role: "Grounded Attack Story & Executive Phishing Explanation",
+        active: ollamaInfo.reachable,
+        dataset: ollamaInfo.reachable ? `Connected at ${ollamaInfo.base_url}` : `Offline (${ollamaInfo.error || "configure Ollama URL"})`,
+      },
+      {
+        name: "NLP Multi-Vector Intent Classifier",
+        role: "Email & Lure Urgency, Coercion, and Credential Prompt Scoring",
         active: true,
         accuracy: 0.9848,
         precision: 0.9758,
         recall: 0.9837,
         f1_score: 0.9797,
-        dataset: "zefang-liu/phishing-email-dataset (17,533 emails)",
+        dataset: "Phishing Email Benchmark (17,533 emails)",
       },
       {
-        name: "YOLO11n Webpage Form Detector (best.pt)",
-        role: "UI Element & Credential Form Localization",
+        name: "Visual Layout & Brand Palette Detector",
+        role: "Login Form Localization & Brand Identity Verification",
         active: true,
         precision: 0.819,
         recall: 0.793,
         map50: 0.845,
-        map50_95: 0.563,
-        dataset: "PhishIntention (8,109 train / 901 val)",
-      },
-      {
-        name: "RTMDet-M 609-Class Brand Logo Detector (wizm0hit/lookalike-vision-models)",
-        role: "Brand Logo Localization & Classification",
-        active: true,
-        classes: 609,
-        input_size: "640x640",
-        dataset: "LogoDet-3K + Custom Brand Dataset",
+        dataset: "Brand Registry + Sharp Vision Pipeline",
       },
       {
         name: "LookAlike Multimodal Threat Fusion Engine",

@@ -133,7 +133,7 @@ export function inspectDomForms(htmlContent, { baseUrl = null, claimedBrand = nu
   }
 
   return {
-    isCrp,
+    isCrp: anyCrp,
     forms: formsInfo,
     externalSubmission,
     externalTargets,

@@ -8,24 +8,7 @@ let hist = [];
 let cur = "threat-scanner";
 let currentReport = null;
 let policyCache = { QUARANTINED: [], WHITELISTED: [], FALSE_POSITIVE: [] };
-
-const BR = {
-  apple: "apple.com",
-  paypal: "paypal.com",
-  microsoft: "microsoft.com",
-  google: "google.com",
-  amazon: "amazon.com",
-  meta: "facebook.com",
-  netflix: "netflix.com",
-  linkedin: "linkedin.com",
-  dropbox: "dropbox.com",
-  docusign: "docusign.com",
-  chase: "chase.com",
-  "hdfc bank": "hdfcbank.com",
-  "state bank of india": "sbi.co.in",
-  adobe: "adobe.com",
-  github: "github.com",
-};
+let policyRowsCache = [];
 
 async function apiJson(url, opts = {}) {
   const resp = await fetch(url, {
@@ -83,6 +66,8 @@ function mapReportToSummary(report) {
     v: [tf.severity || "BENIGN", tf.primary_classification || "Assessment Complete", severityKey(tf.severity)],
     ms: Math.round(report.total_latency_ms || 0),
     t: String(report.created_at || new Date().toISOString()).replace("T", " ").slice(0, 19),
+    verdict: report.verdict || "PENDING_TRIAGE",
+    journey: report.journey_type || "",
     report,
   };
 }
@@ -100,6 +85,7 @@ async function refreshHistoryFromDb() {
       t: String(r.created_at || "").replace("T", " ").slice(0, 19),
       verdict: r.verdict,
       journey: r.journey_type,
+      report: currentReport && currentReport.investigation_id === r.investigation_id ? currentReport : null,
     }));
   } catch (_) {}
 }
@@ -107,11 +93,20 @@ async function refreshHistoryFromDb() {
 async function refreshPoliciesFromDb() {
   try {
     const rows = await apiJson("/api/v1/policies");
+    policyRowsCache = rows;
     policyCache = { QUARANTINED: [], WHITELISTED: [], FALSE_POSITIVE: [] };
     rows.forEach((p) => {
       if (policyCache[p.policy_type]) policyCache[p.policy_type].push(p.domain);
     });
   } catch (_) {}
+}
+
+async function loadInvestigationById(invId) {
+  const report = await apiJson(`/api/v1/investigations/${encodeURIComponent(invId)}`);
+  currentReport = report;
+  const item = mapReportToSummary(report);
+  hist = [item, ...hist.filter((x) => x.id !== item.id)];
+  return { report, item };
 }
 
 async function analyzeWithBackend(payload) {

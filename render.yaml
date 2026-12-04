@@ -24,4 +24,12 @@ services:
       - key: ALLOW_PRIVATE_NETWORK_TARGETS
         value: "false"
       - key: SLM_ENABLED
+        value: "true"
+      - key: OLLAMA_BASE_URL
+        value: http://localhost:11434
+      - key: OLLAMA_MODEL
+        value: qwen2.5:3b
+      - key: SLM_TIMEOUT_SECONDS
+        value: "12.0"
+      - key: ENFORCE_LOCAL_SLM_ONLY
         value: "false"

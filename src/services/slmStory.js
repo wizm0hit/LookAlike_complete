@@ -1,5 +1,6 @@
 import { getSettings } from "../config.js";
 import { validateLocalSlmUrl } from "../security.js";
+import { store } from "../store.js";
 
 function buildDeterministicStagesAndGraph({ emailRes, domainRes, nlpRes, webRes, visionRes, fusion }) {
   const stages = [];
@@ -255,9 +256,19 @@ function buildDeterministicStagesAndGraph({ emailRes, domainRes, nlpRes, webRes,
   }
 
   const headline = `[${fusion.severity}] ${fusion.primary_classification} (Score: ${fusion.threat_score}/100)`;
-  const detectedSummaries = fusion.signals.filter((s) => s.status === "DETECTED").map((s) => s.summary);
+  const detectedSignals = fusion.signals.filter((s) => s.status === "DETECTED");
+  const detectedSummaries = detectedSignals.map((s) => s.summary);
+
+  const whyFlaggedPoints = detectedSignals.map((s) => `${s.signal_id.replace(/_/g, " ")}: ${s.summary}`);
+  if (!whyFlaggedPoints.length) {
+    whyFlaggedPoints.push("No malicious lookalike, credential-harvesting, or social-engineering signals triggered across evaluated modalities.");
+  }
+  if (fusion.corroborated_factors.length >= 2) {
+    whyFlaggedPoints.push(`Cross-modal corroboration (+${fusion.corroboration_bonus} pts): ${fusion.corroborated_factors.join(", ")}.`);
+  }
+
   const narrative = detectedSummaries.length
-    ? `LookAlike evaluated ${fusion.confidence_boundary.modalities_evaluated.join(", ")} and scored this artifact ${fusion.threat_score}/100 (${fusion.severity}). Observed evidence: ${detectedSummaries.slice(0, 4).join(" ")}`
+    ? `LookAlike evaluated ${fusion.confidence_boundary.modalities_evaluated.join(", ")} and scored this artifact ${fusion.threat_score}/100 (${fusion.severity}). ${detectedSummaries.slice(0, 4).join(" ")}`
     : `LookAlike evaluated ${fusion.confidence_boundary.modalities_evaluated.join(", ") || "available signals"} and assigned a threat score of ${fusion.threat_score}/100 (${fusion.severity}). No confirmed brand spoofing or credential harvesting was detected in the observed evidence.`;
 
   const actions =
@@ -274,7 +285,46 @@ function buildDeterministicStagesAndGraph({ emailRes, domainRes, nlpRes, webRes,
         ]
       : ["Log investigation telemetry and monitor if additional user reports arrive."];
 
-  return { stages, graph: { nodes, edges }, headline, narrative, actions };
+  return { stages, graph: { nodes, edges }, headline, narrative, whyFlaggedPoints, actions };
+}
+
+export async function testOllamaConnection(customUrl = null, customModel = null) {
+  const settings = getSettings();
+  const baseUrl = String(customUrl || store.settings.ollama_base_url || settings.ollamaBaseUrl).replace(/\/+$/, "");
+  const model = String(customModel || store.settings.ollama_model || settings.ollamaModel).trim();
+  try {
+    validateLocalSlmUrl(baseUrl, settings.enforceLocalSlmOnly);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3000);
+    try {
+      const resp = await fetch(`${baseUrl}/api/tags`, { signal: controller.signal });
+      if (!resp.ok) {
+        return { reachable: false, base_url: baseUrl, model, models_available: [], error: `HTTP ${resp.status}` };
+      }
+      const data = await resp.json();
+      const modelsAvailable = (data.models || []).map((m) => m.name || m.model).filter(Boolean);
+      const modelReady = !model || modelsAvailable.some((m) => m === model || m.startsWith(`${model}:`) || model.startsWith(`${m}:`));
+      return {
+        reachable: true,
+        base_url: baseUrl,
+        model,
+        model_ready: modelReady,
+        models_available: modelsAvailable,
+        error: null,
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch (exc) {
+    return {
+      reachable: false,
+      base_url: baseUrl,
+      model,
+      model_ready: false,
+      models_available: [],
+      error: exc.name === "AbortError" ? "Connection timed out (3s)" : exc.message,
+    };
+  }
 }
 
 export async function generateAttackStory({
@@ -297,13 +347,19 @@ export async function generateAttackStory({
     fusion,
   });
 
+  const slmActive = Boolean(enableSlm && store.settings.slm_enabled);
+  const ollamaUrl = store.settings.ollama_base_url || settings.ollamaBaseUrl;
+  const ollamaModel = store.settings.ollama_model || settings.ollamaModel;
+
   let backendUsed = "deterministic_grounded";
   let modelUsed = null;
   let narrative = built.narrative;
+  let slmStatus = slmActive ? "fallback_ollama_unreachable" : "disabled";
+  let slmError = null;
 
-  if (enableSlm && settings.slmEnabled) {
+  if (slmActive) {
     try {
-      const safeUrl = validateLocalSlmUrl(settings.ollamaBaseUrl, settings.enforceLocalSlmOnly);
+      const safeUrl = validateLocalSlmUrl(ollamaUrl, settings.enforceLocalSlmOnly);
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), settings.slmTimeoutMs);
       try {
@@ -312,6 +368,7 @@ export async function generateAttackStory({
           severity: fusion.severity,
           classification: fusion.primary_classification,
           corroborated_factors: fusion.corroborated_factors,
+          detected_signals: built.whyFlaggedPoints,
           stages: built.stages.map((s) => ({
             stage: s.stage_name,
             evidence: s.concrete_evidence,
@@ -323,12 +380,12 @@ export async function generateAttackStory({
           signal: controller.signal,
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            model: settings.ollamaModel,
+            model: ollamaModel,
             prompt:
-              "You are LookAlike, a private on-premise SOC phishing analyst assistant. Write a concise 2-3 sentence executive Attack Story grounded ONLY in the JSON evidence below. Never invent domains, brands, or indicators not present in the JSON.\nJSON:\n" +
+              "You are LookAlike, a SOC phishing analyst assistant. Explain in 3 concise sentences why this artifact was scored as shown, grounded strictly in the JSON evidence below. Never invent domains, brands, or indicators not present in the JSON.\nJSON:\n" +
               JSON.stringify(groundedPayload),
             stream: false,
-            options: { temperature: 0.1, num_predict: 180 },
+            options: { temperature: 0.1, num_predict: 220 },
           }),
         });
         if (resp.ok) {
@@ -337,23 +394,37 @@ export async function generateAttackStory({
           if (text) {
             narrative = text;
             backendUsed = "ollama_slm";
-            modelUsed = settings.ollamaModel;
+            modelUsed = ollamaModel;
+            slmStatus = "connected";
+          } else {
+            slmError = "Ollama returned an empty response.";
           }
+        } else {
+          const errTxt = await resp.text().catch(() => "");
+          slmError = `Ollama HTTP ${resp.status}${errTxt ? `: ${errTxt.slice(0, 120)}` : ""}`;
         }
       } finally {
         clearTimeout(timer);
       }
-    } catch {
-      // deterministic fallback
+    } catch (exc) {
+      slmError =
+        exc.name === "AbortError"
+          ? `Ollama request timed out after ${Math.round(settings.slmTimeoutMs / 1000)}s`
+          : `Ollama unreachable at ${ollamaUrl} (${exc.message})`;
     }
   }
 
   return {
     generator_backend: backendUsed,
     model_name: modelUsed,
+    slm_status: slmStatus,
+    slm_error: slmError,
+    ollama_base_url: ollamaUrl,
+    ollama_configured_model: ollamaModel,
     privacy_guaranteed_local: true,
     headline: built.headline,
     narrative_summary: narrative,
+    why_flagged_points: built.whyFlaggedPoints,
     stages: built.stages,
     evidence_graph: built.graph,
     recommended_actions: built.actions,
